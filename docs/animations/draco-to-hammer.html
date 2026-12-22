@@ -1,195 +1,150 @@
 <!DOCTYPE html>
-<html lang="en" style="height:100%">
+<html lang="en">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
-body { display:flex; align-items:center; justify-content:center; height:100%; overflow:hidden; }
-canvas { display:block; width:100%; border-radius:8px; }
+html, body { height:100%; overflow:hidden; }
+body { background:#0d1b2e center/cover no-repeat; }
+canvas { display:block; }
 </style>
 </head>
 <body>
-<canvas id="sky"></canvas>
 <script>
-(function(){
-  var theme = new URLSearchParams(window.location.search).get('theme') || 'dark';
-  var isLight = theme === 'light';
-  document.body.style.background = isLight ? '#f4f4f8' : '#0d1b2e';
+  document.body.style.backgroundImage = 'url(stills/draco-to-hammer-' +
+    (new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark') + '.jpg)';
+</script>
+<script type="module">
+import { T, isLight, clamp, lerp, smooth, easeInOut, makeRng, canvasTexture, createStage } from './lib/stage.js';
 
-  // Star/line colors: gold on dark, navy on light
-  var SC = isLight ? '30,58,95' : '200,168,75';
-  var BGC = isLight ? '#f4f4f8' : '#0d1b2e';
+// Screen positions (0..1) of the same eleven stars, then and in the far future.
+const STARS = { A:[.52,.05,.80,.11], B:[.40,.19,.56,.09], C:[.28,.31,.56,.29], D:[.26,.41,.71,.21], E:[.15,.38,.49,.36], F:[.09,.52,.44,.46],
+                G:[.22,.58,.38,.54], H:[.40,.53,.30,.63], I:[.37,.70,.22,.72], J:[.54,.78,.15,.80], K:[.76,.68,.19,.89] };
+const DRACO = 'AB BC CD DE EF FG GD CH HI IJ JK'.split(' '), HAMMER = 'BA AD DC CB CE EF FG GH HI IJ JK'.split(' ');
+const TH = 3.4, TFL = 1.0, TD = 6.5, TW = 0.7, TDR = 2.8, TH2 = 4.0, TFO = 1.6;
+const p1 = TH, p2 = p1 + TFL, p3 = p2 + TD, p4 = p3 + TW, p5 = p4 + TDR, p6 = p5 + TH2, LOOP = p6 + TFO;
 
-  var C = document.getElementById('sky');
-  var ctx = C.getContext('2d');
+createStage({ fov: 42, exposure: 1, env: 0, bloom: { strength: isLight ? 0.35 : 0.6, radius: 0.7, threshold: 0.75 } }, ({ scene, camera, renderer }) => {
+  const rng = makeRng(11), buf = new T.Vector2(), ASPECT = 680 / 420, TAN = Math.tan(21 * Math.PI / 180);
+  const place = (sx, sy, d, out = new T.Vector3()) => { const h = 2 * d * TAN; return out.set((sx - 0.5) * h * ASPECT, (0.5 - sy) * h, -d); };
 
-  C.width = 680;
-  C.height = 420;
+  // ── Sky and mountains ─────────────────────────────────────────────────
+  const sky = { drift:{value:0}, time:{value:0}, light:{value:isLight ? 1 : 0}, dim:{value:1} };
+  const dome = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ uniforms: sky, depthWrite: false, depthTest: false,
+    vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=vec4(position.xy,1.,1.); }',
+    fragmentShader: `
+      varying vec2 u; uniform float drift, time, light, dim;
+      float h(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+      float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+      float fbm(vec2 p){ float a=.5,s=0.; for(int i=0;i<6;i++){ s+=a*n(p); p=mat2(1.6,1.2,-1.2,1.6)*p; a*=.5; } return s; }
+      float ridge(float x, float seed, float f){ float s=0.,a=.5; for(int i=0;i<6;i++){ s+=a*(1.-abs(2.*n(vec2(x*f,seed))-1.)); f*=2.05; a*=.48; seed+=3.7; } return s; }
+      void main(){
+        vec2 p = (u-.5)*vec2(1.619,1.);
+        float y = u.y;
+        vec3 c = mix(mix(vec3(.030,.062,.120), vec3(.006,.013,.034), smoothstep(.05,.9,y)),
+                     mix(vec3(.62,.36,.26), mix(vec3(.20,.26,.42), vec3(.045,.095,.21), smoothstep(.35,1.,y)), smoothstep(.02,.45,y)), light);
+        // the galaxy wheels past as the eons go by
+        float an = .72 - drift*.75; mat2 r = mat2(cos(an),-sin(an),sin(an),cos(an));
+        vec2 q = r*(p - vec2(.10 - drift*.25, .04)); 
+        float w = fbm(q*3.+7.), band = exp(-pow((q.y + (w-.5)*.16)*4.6,2.));
+        float cloud = fbm(q*vec2(3.2,5.5)+vec2(2.,w*1.6)), dust = smoothstep(.42,.72,fbm(q*vec2(4.,7.)+vec2(9.,3.)))*exp(-pow(q.y*9.,2.));
+        vec3 gal = mix(vec3(.10,.15,.30), vec3(.46,.37,.32), smoothstep(.35,.75,cloud))*band*pow(cloud,1.35)*1.25;
+        gal += vec3(.30,.10,.20)*band*smoothstep(.56,.80,fbm(q*6.+20.))*.35;
+        c += gal*(1.-.82*dust)*mix(1.,.45,light)*dim*smoothstep(.02,.35,y);
+        vec2 g=(p+vec2(drift*.05,0.))*330.; float s=h(floor(g)); 
+        c += step(.9925,s)*smoothstep(.5,.1,length(fract(g)-.5))*(.25+.6*h(floor(g)+7.))*(.4+1.1*band)*mix(1.,.45,light)*dim*smoothstep(.06,.3,y);
+        // three ridgelines, each hazier with distance
+        vec3 far = mix(vec3(.020,.040,.078), vec3(.30,.24,.30), light), near = mix(vec3(.0025,.005,.011), vec3(.045,.05,.085), light);
+        float a = fwidth(y)*1.2;
+        float m1=.055+.115*ridge(p.x+3.,1.,1.5), m2=.015+.115*ridge(p.x+9.,5.,2.1), m3=-.030+.115*ridge(p.x+17.,9.,2.9);
+        c = mix(c, far, smoothstep(m1+a,m1-a,y)); c = mix(c, mix(far,near,.6), smoothstep(m2+a,m2-a,y)); c = mix(c, near, smoothstep(m3+a,m3-a,y));
+        gl_FragColor=vec4(c,1.);
+      }` }));
+  dome.frustumCulled = false; dome.renderOrder = -10; scene.add(dome);
 
-  var STARS = [
-    {id:'A', sx:0.52,sy:0.05, ex:0.80,ey:0.11},
-    {id:'B', sx:0.40,sy:0.19, ex:0.56,ey:0.09},
-    {id:'C', sx:0.28,sy:0.31, ex:0.56,ey:0.29},
-    {id:'D', sx:0.26,sy:0.41, ex:0.71,ey:0.21},
-    {id:'E', sx:0.15,sy:0.38, ex:0.49,ey:0.36},
-    {id:'F', sx:0.09,sy:0.52, ex:0.44,ey:0.46},
-    {id:'G', sx:0.22,sy:0.58, ex:0.38,ey:0.54},
-    {id:'H', sx:0.40,sy:0.53, ex:0.30,ey:0.63},
-    {id:'I', sx:0.37,sy:0.70, ex:0.22,ey:0.72},
-    {id:'J', sx:0.54,sy:0.78, ex:0.15,ey:0.80},
-    {id:'K', sx:0.76,sy:0.68, ex:0.19,ey:0.89},
-  ];
+  // ── Stars: soft points with a hint of lens flare ──────────────────────
+  const starMat = () => new T.ShaderMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: T.AdditiveBlending,
+    uniforms: { px:{value:1}, time:{value:0}, a:{value:1} },
+    vertexShader: `attribute float size, seed; attribute vec3 tint; varying vec3 c; varying float s; uniform float px, time, a;
+      void main(){ vec4 p=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*p; s=size;
+        float tw=.80+.20*sin(time*(1.1+seed*2.3)+seed*40.); c=tint*tw*a; gl_PointSize=size*px; }`,
+    fragmentShader: `varying vec3 c; varying float s; void main(){ vec2 q=gl_PointCoord*2.-1.; float d=length(q); if(d>1.) discard;
+        float k=exp(-d*d*42.)*1.9+exp(-d*7.)*.35;
+        if(s>16.) k+=(exp(-abs(q.x)*46.)+exp(-abs(q.y)*46.))*exp(-d*5.)*.55;
+        gl_FragColor=vec4(c*k*smoothstep(1.,.6,d),1.); }` });
+  function points(n, get, mat) {
+    const g = new T.BufferGeometry(), size = [], seed = [], tint = [];
+    for (let i = 0; i < n; i++) { const o = get(i); size.push(o.size); seed.push(rng()); tint.push(...o.tint); }
+    g.setAttribute('position', new T.Float32BufferAttribute(new Float32Array(n * 3), 3));
+    g.setAttribute('size', new T.Float32BufferAttribute(size, 1)); g.setAttribute('seed', new T.Float32BufferAttribute(seed, 1)); g.setAttribute('tint', new T.Float32BufferAttribute(tint, 3));
+    const m = new T.Points(g, mat); m.frustumCulled = false; scene.add(m); return m;
+  }
+  const TINT = [[1,.80,.58],[.72,.84,1],[1,.95,.88],[.88,.93,1]];
+  const N = 420, bg = Array.from({ length: N }, () => { const sx = rng() * 1.16 - 0.08, sy = rng() * 0.82 - 0.02, d = 9 + 26 * rng(), k = 10 / d;
+    return { a: place(sx, sy, d), b: place(sx + (rng() - 0.5) * 0.42 * k, Math.min(0.82, sy + (rng() - 0.5) * 0.34 * k), d) }; });
+  const bgM = starMat(), bgP = points(N, () => { const b = Math.pow(rng(), 5); return { size: 5 + 10 * b, tint: TINT[(rng() * 4) | 0].map(v => v * (0.28 + 0.5 * b)) }; }, bgM);
 
-  var idx = {};
-  for(var i=0;i<STARS.length;i++) idx[STARS[i].id]=STARS[i];
+  const ids = Object.keys(STARS), fit = (x, y) => [0.5 + (x - 0.5) * 0.92, 0.055 + y * 0.80];
+  const main = ids.map((id, i) => { const s = STARS[id], d = 8 + 6 * ((i * 0.618) % 1), a = fit(s[0], s[1]), b = fit(s[2], s[3]);
+    return { a: place(a[0], a[1], d), b: place(b[0], b[1], d * 0.9 + 0.6), p: new T.Vector3() }; });
+  const big = { A:1, B:1, E:1, K:1 };
+  const mM = starMat(), mP = points(ids.length, i => ({ size: big[ids[i]] ? 54 : 37, tint: i % 3 === 1 ? [1.0,.90,.72] : [1.0,.80,.46] }), mM);
+  mP.renderOrder = 3;
 
-  var DRACO = [
-    ['A','B'],['B','C'],['C','D'],['D','E'],['E','F'],
-    ['F','G'],['G','D'],['C','H'],['H','I'],['I','J'],['J','K']
-  ];
-
-  var HAMMER = [
-    ['B','A'],['A','D'],['D','C'],['C','B'],
-    ['C','E'],['E','F'],['F','G'],['G','H'],['H','I'],['I','J'],['J','K']
-  ];
-
-  var BG = [];
-  for(var i=0;i<95;i++){
-    var sx=Math.random(), sy=Math.random();
-    BG.push({
-      sx:sx, sy:sy,
-      ex:Math.max(0.01,Math.min(0.99,sx+(Math.random()-0.5)*0.30)),
-      ey:Math.max(0.01,Math.min(0.99,sy+(Math.random()-0.5)*0.26)),
-      r:Math.random()*0.65+0.22,
-      tw:Math.random()*5+3,
-      tp:Math.random()*Math.PI*2
-    });
+  // ── Lines between them ────────────────────────────────────────────────
+  const lineSet = (pairs, col) => pairs.map(pr => {
+    const m = new T.Mesh(new T.CylinderGeometry(0.0105, 0.0105, 1, 8), new T.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, depthTest: false, blending: T.AdditiveBlending }));
+    scene.add(m); m.renderOrder = 2; return { m, a: main[ids.indexOf(pr[0])], b: main[ids.indexOf(pr[1])] };
+  });
+  const dl = lineSet(DRACO, '#8fb4e8'), hl = lineSet(HAMMER, '#ffc65a');
+  const UP = new T.Vector3(0, 1, 0), dir = new T.Vector3(), end = new T.Vector3();
+  function stretch(l, k, alpha) {
+    l.m.visible = k > 0.001 && alpha > 0.003; if (!l.m.visible) return;
+    end.lerpVectors(l.a.p, l.b.p, k); dir.subVectors(end, l.a.p); const len = dir.length();
+    l.m.position.addVectors(l.a.p, end).multiplyScalar(0.5); l.m.scale.set(1, len, 1); l.m.quaternion.setFromUnitVectors(UP, dir.divideScalar(len)); l.m.material.opacity = alpha;
   }
 
-  var TH=3.0,TFL=1.0,TD=6.5,TW=0.9,TDR=2.8,TH2=3.5,TFO=1.4;
-  var TOTAL=TH+TFL+TD+TW+TDR+TH2+TFO;
-  var t=0, lastTs=null;
+  // ── Captions ──────────────────────────────────────────────────────────
+  const caption = (text, sy, px = 27) => {
+    const tex = canvasTexture(1360, 64, (g, w, h) => { g.font = px + 'px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = isLight ? '#fff3dc' : '#e9c983'; g.fillText(text.split('').join('\u200a\u2009'), w / 2, h / 2); });
+    const d = 3, hh = 2 * d * TAN, m = new T.Mesh(new T.PlaneGeometry(hh * ASPECT, hh * 64 / 840), new T.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0, depthTest: false }));
+    m.position.set(0, (0.5 - sy) * hh, -d); m.renderOrder = 5; camera.add(m); return m.material;
+  };
+  scene.add(camera);
+  const cD = caption('CONSTELLATION DRACO', 0.955), cE = caption('The eons pass \u2026', 0.955), cH = caption('A CONSTELLATION FOR THE FUTURE GENERATION', 0.955);
 
-  function ease(x){return x<0.5?2*x*x:1-Math.pow(-2*x+2,2)/2;}
-  function lerp(a,b,u){return a+(b-a)*u;}
+  const shoot = new T.Mesh(new T.PlaneGeometry(1.5, 0.02), new T.ShaderMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: T.AdditiveBlending, uniforms: { a:{value:0} },
+    vertexShader: 'varying vec2 u; void main(){u=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader: 'varying vec2 u; uniform float a; void main(){ float k=pow(u.x,3.)*exp(-pow((u.y-.5)*5.,2.)); gl_FragColor=vec4(vec3(1.,.95,.85)*k*a*1.6,1.); }' }));
+  scene.add(shoot);
 
-  function spos(id,dp){
-    var s=idx[id];
-    var p=ease(Math.max(0,Math.min(1,dp)));
-    return {x:lerp(s.sx,s.ex,p)*C.width, y:lerp(s.sy,s.ey,p)*C.height};
-  }
+  const look = new T.Vector3();
+  return T0 => {
+    const t = T0 % LOOP;
+    const dp = easeInOut(clamp((t - p2) / TD)), out = smooth(p6, LOOP - 0.3, t), gA = (1 - out) * smooth(0, 0.8, t);
+    const back = easeInOut(clamp((t - p6) / (TFO - 0.05)));          // the sky wheels home while it is dim
+    bg.forEach((s, i) => bgP.geometry.attributes.position.setXYZ(i, lerp(s.a.x, s.b.x, dp), lerp(s.a.y, s.b.y, dp), lerp(s.a.z, s.b.z, dp)));
+    main.forEach((s, i) => { s.p.lerpVectors(s.a, s.b, dp); s.p.z += Math.sin(dp * Math.PI) * 1.6 * (i % 2 ? 1 : -0.6); mP.geometry.attributes.position.setXYZ(i, s.p.x, s.p.y, s.p.z); });
+    bgP.geometry.attributes.position.needsUpdate = mP.geometry.attributes.position.needsUpdate = true;
 
-  function frame(ts){
-    if(!lastTs) lastTs=ts;
-    var dt=Math.min((ts-lastTs)/1000,0.05);
-    lastTs=ts;
-    t=(t+dt)%TOTAL;
+    renderer.getDrawingBufferSize(buf);
+    for (const m of [bgM, mM]) { m.uniforms.px.value = buf.y / 420; m.uniforms.time.value = T0; }
+    bgM.uniforms.a.value = gA; mM.uniforms.a.value = gA * (1 + 0.5 * smooth(p4, p5, t));
+    sky.drift.value = dp * (1 - back); sky.time.value = T0; sky.dim.value = 0.45 + 0.55 * gA;
 
-    var cw=C.width, ch=C.height;
-    ctx.clearRect(0,0,cw,ch);
-    ctx.fillStyle=BGC; ctx.fillRect(0,0,cw,ch);
+    const da = gA * (1 - smooth(p1, p2, t)), hp = clamp((t - p4) / TDR) * hl.length;
+    dl.forEach(l => stretch(l, 1, da * 0.42));
+    hl.forEach((l, i) => stretch(l, easeInOut(clamp(hp - i)), gA * 0.75));
+    cD.opacity = da * 0.9; cE.opacity = 0.85 * smooth(p2, p2 + 0.8, t) * (1 - smooth(p3 - 0.8, p3, t)); cH.opacity = 0.95 * smooth(p4 + TDR * 0.7, p5, t) * (1 - out);
 
-    var ph1=TH,ph2=ph1+TFL,ph3=ph2+TD,ph4=ph3+TW,ph5=ph4+TDR,ph6=ph5+TH2;
-    var dracoA=0,hamA=0,hamP=0,dp=0,gA=1,lD=0,lH=0;
+    const sh = (t - p2 - 1.6) / 0.9; shoot.material.uniforms.a.value = sh > 0 && sh < 1 ? Math.sin(sh * Math.PI) : 0;
+    place(lerp(0.60, 1.02, sh), lerp(0.10, 0.33, sh), 12, shoot.position); shoot.rotation.z = -0.33;
 
-    if(t<ph1){
-      dracoA=Math.min(t/0.5,1); lD=dracoA; dp=0;
-    } else if(t<ph2){
-      var p=(t-ph1)/TFL; dracoA=1-ease(p); lD=1-p; dp=0;
-    } else if(t<ph3){
-      dp=(t-ph2)/TD;
-    } else if(t<ph4){
-      dp=1;
-    } else if(t<ph5){
-      dp=1; var p=(t-ph4)/TDR;
-      hamA=1; hamP=p; lH=p>0.72?(p-0.72)/0.28:0;
-    } else if(t<ph6){
-      dp=1; hamA=1; hamP=1; lH=1;
-    } else {
-      var p=(t-ph6)/TFO;
-      dp=1; hamA=1-ease(p); hamP=1; gA=1-ease(p); lH=1-p;
-    }
-
-    var bgP=ease(Math.max(0,Math.min(1,dp)));
-
-    for(var i=0;i<BG.length;i++){
-      var s=BG[i];
-      var bx=lerp(s.sx,s.ex,bgP)*cw, by=lerp(s.sy,s.ey,bgP)*ch;
-      var f=0.5+0.5*Math.sin(ts/1000/s.tw+s.tp);
-      ctx.beginPath(); ctx.arc(bx,by,s.r,0,Math.PI*2);
-      ctx.fillStyle='rgba('+SC+','+(gA*(0.09+0.08*f))+')';
-      ctx.fill();
-    }
-
-    if(dracoA>0){
-      ctx.save();
-      ctx.strokeStyle='rgba('+SC+','+(dracoA*0.52)+')';
-      ctx.lineWidth=0.9; ctx.setLineDash([4,7]);
-      for(var i=0;i<DRACO.length;i++){
-        var pa=spos(DRACO[i][0],0), pb=spos(DRACO[i][1],0);
-        ctx.beginPath(); ctx.moveTo(pa.x,pa.y); ctx.lineTo(pb.x,pb.y); ctx.stroke();
-      }
-      ctx.setLineDash([]); ctx.restore();
-    }
-
-    if(hamA>0){
-      var shown=Math.floor(hamP*HAMMER.length);
-      var partial=hamP*HAMMER.length-shown;
-      ctx.save(); ctx.setLineDash([]); ctx.lineWidth=1.1;
-      for(var i=0;i<shown;i++){
-        var pa=spos(HAMMER[i][0],dp), pb=spos(HAMMER[i][1],dp);
-        ctx.strokeStyle='rgba('+SC+','+(hamA*0.72)+')';
-        ctx.beginPath(); ctx.moveTo(pa.x,pa.y); ctx.lineTo(pb.x,pb.y); ctx.stroke();
-      }
-      if(shown<HAMMER.length && partial>0){
-        var pa=spos(HAMMER[shown][0],dp), pb=spos(HAMMER[shown][1],dp);
-        ctx.strokeStyle='rgba('+SC+','+(hamA*0.28)+')';
-        ctx.beginPath(); ctx.moveTo(pa.x,pa.y);
-        ctx.lineTo(lerp(pa.x,pb.x,partial),lerp(pa.y,pb.y,partial));
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    var bright={A:1,B:1,K:1,E:1};
-    for(var i=0;i<STARS.length;i++){
-      var s=STARS[i], p=spos(s.id,dp);
-      var f=0.78+0.22*Math.sin(ts/1000*1.3+s.sx*14+i);
-      var r=bright[s.id]?3.1:2.0;
-      ctx.beginPath(); ctx.arc(p.x,p.y,r*2.5,0,Math.PI*2);
-      ctx.fillStyle='rgba('+SC+','+(gA*0.07*f)+')'; ctx.fill();
-      ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2);
-      ctx.fillStyle='rgba('+SC+','+(gA*0.88*f)+')'; ctx.fill();
-    }
-
-    ctx.font='12px Georgia, serif'; ctx.textAlign='center';
-
-    var eonA=0;
-    if(t>=ph2 && t<ph3){
-      var p=(t-ph2)/TD;
-      eonA = p<0.12 ? p/0.12 : p>0.88 ? (1-p)/0.12 : 1;
-    }
-    if(eonA>0){
-      ctx.fillStyle='rgba('+SC+','+(eonA*0.60)+')';
-      ctx.fillText('T h e   e o n s   p a s s  \u2026', cw*0.50, ch*0.50);
-    }
-
-    if(lD>0){
-      ctx.fillStyle='rgba('+SC+','+(gA*lD*0.72)+')';
-      ctx.fillText('C O N S T E L L A T I O N   D R A C O', cw*0.50, ch*0.96);
-    }
-    if(lH>0){
-      ctx.fillStyle='rgba('+SC+','+(gA*lH*0.72)+')';
-      ctx.fillText('A  C O N S T E L L A T I O N  F O R  T H E  F U T U R E  G E N E R A T I O N', cw*0.50, ch*0.96);
-    }
-
-    ctx.setLineDash([]);
-    requestAnimationFrame(frame);
-  }
-
-  requestAnimationFrame(frame);
-})();
+    const w = T0 * 2 * Math.PI / LOOP;
+    camera.position.set(0.55 * Math.sin(w), 0.12 * Math.cos(w), 0); camera.lookAt(look.set(0.22 * Math.sin(w), 0.05 * Math.cos(w), -10));
+  };
+});
 </script>
 </body>
 </html>

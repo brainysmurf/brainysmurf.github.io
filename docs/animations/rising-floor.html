@@ -1,868 +1,161 @@
 <!DOCTYPE html>
-<html lang="en" style="height:100%">
+<html lang="en">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
-body { display:flex; align-items:center; justify-content:center; height:100%; overflow:hidden; }
-canvas { display:block; width:100%; border-radius:8px; }
+html, body { height:100%; overflow:hidden; }
+body { background:#1a2c44 center/cover no-repeat; }
+canvas { display:block; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
 <script>
-(function(){
-  var theme = new URLSearchParams(window.location.search).get('theme') || 'dark';
-  var isLight = theme === 'light';
-  document.body.style.background = isLight ? '#f0f2f8' : '#264a73';
+  document.body.style.backgroundImage = 'url(stills/rising-floor-' +
+    (new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark') + '.jpg)';
+</script>
+<script type="module">
+import { T, isLight, clamp, lerp, smooth, easeInOut, makeRng, canvasTexture, createStage } from './lib/stage.js';
+import { std, rbox, adder, wood, grain, liveCanvas, keyLight } from './lib/kit.js';
 
-  var C = document.getElementById('c'), ctx = C.getContext('2d');
-  C.width = 600; C.height = 420;
-  var W = C.width, H = C.height;
+// Scribbles, a hand-drawn table, a spreadsheet, a workbook, then something you can walk around.
+// Each step lifts the whole floor one storey, then it rides back down to where it began.
+const RISE = 1.1, HOLD = 1.5, STEP = RISE + HOLD, MORPH = 1.9, HOLD4 = 2.4, BACK = 3.0;
+const T4 = 4 * STEP, T5 = T4 + MORPH + HOLD4, LOOP = T5 + BACK, STOREY = 2.5;
+const P = isLight
+  ? { wall:'#8a9cb8', ledge:'#b9c0cb', slab:'#a9afb9', board:'#8a5f3e', paper:'#f3efe4', steel:'#77839a', key:1.8, hemi:0.5, env:0.32, exp:0.82, holo:'#1550b8', node:'#e08a00' }
+  : { wall:'#263f5e', ledge:'#38506f', slab:'#4b586b', board:'#5c3e2b', paper:'#e4decd', steel:'#55647c', key:1.5, hemi:0.24, env:0.20, exp:1.05, holo:'#5fa8ff', node:'#ffc04a' };
+const HAND = '"Bradley Hand", "Segoe Print", "Ink Free", "Comic Sans MS", cursive', SANS = '-apple-system, "Segoe UI", Roboto, sans-serif', MONO = 'ui-monospace, Menlo, Consolas, monospace';
 
-  // ── Helpers ──
-  function eio(x){ return x<0.5?2*x*x:1-Math.pow(-2*x+2,2)/2; }
-  function clamp(v,a,b){ return v<a?a:v>b?b:v; }
-  function lerp(a,b,t){ return a+(b-a)*t; }
+createStage({ fov: 33, exposure: P.exp, env: P.env,
+  bloom: { strength: isLight ? 0.14 : 0.32, radius: 0.55, threshold: isLight ? 1.25 : 1.0 },
+  dof: { focus: 4.6, aperture: 0.0011, maxblur: 0.005 }
+}, ({ scene, camera }) => {
+  const add = adder(scene), rng = makeRng(1979);
 
-  function roundRect(c,x,y,w,h,r){
-    c.beginPath();
-    c.moveTo(x+r,y); c.lineTo(x+w-r,y); c.arcTo(x+w,y,x+w,y+r,r);
-    c.lineTo(x+w,y+h-r); c.arcTo(x+w,y+h,x+w-r,y+h,r);
-    c.lineTo(x+r,y+h); c.arcTo(x,y+h,x,y+h-r,r);
-    c.lineTo(x,y+r); c.arcTo(x,y,x+r,y,r);
-    c.closePath();
+  // ── The shaft: one storey, repeated ───────────────────────────────────
+  const shaft = new T.Group(); scene.add(shaft);
+  const concrete = grain([3, 2], 5), wallM = std(P.wall, { roughness: 0.92, bumpMap: concrete, bumpScale: 1.0 }), ledgeM = std(P.ledge, { roughness: 0.85, bumpMap: concrete, bumpScale: 0.6 });
+  const steel = std(P.steel, { metalness: 0.8, roughness: 0.4 }), stripM = new T.MeshBasicMaterial({ color: new T.Color(isLight ? '#ffffff' : '#ffd9a0').multiplyScalar(isLight ? 1.15 : 1.9) });
+  const seam = std('#0c1420', { roughness: 1 }), tick = std(isLight ? '#eef2f8' : '#9fb6d6', { roughness: 0.5 });
+  for (let k = -2; k <= 3; k++) {
+    const y = k * STOREY, s = new T.Group(); s.position.y = y; shaft.add(s);
+    add(new T.PlaneGeometry(18, STOREY), wallM, 0, STOREY / 2, -2.3, s);
+    for (const x of [-5.5, -3.3, -1.1, 1.1, 3.3, 5.5]) add(new T.BoxGeometry(0.018, STOREY, 0.01), seam, x, STOREY / 2, -2.296, s, false);
+    add(rbox(18, 0.22, 0.42, 0.02), ledgeM, 0, 0, -2.12, s);
+    add(rbox(16, 0.028, 0.05, 0.01), stripM, 0, -0.125, -1.98, s, false);
+    const l = new T.PointLight(isLight ? '#ffffff' : '#ffc98a', isLight ? 1.3 : 3.6, 5.2, 2); l.position.set(0, -0.35, -1.55); s.add(l);
+    for (const x of [-1.72, 1.72]) for (let i = 0; i < 10; i++) add(new T.BoxGeometry(i % 5 ? 0.06 : 0.12, 0.012, 0.006), tick, x, i * STOREY / 10, -0.898, s, false);
+  }
+  for (const x of [-1.72, 1.72]) { add(rbox(0.16, 16, 0.05, 0.008), steel, x, 1, -0.93); for (const q of [-1, 1]) add(rbox(0.03, 16, 0.16, 0.006), steel, x + q * 0.08, 1, -0.98); }
+
+  // ── The floor that rises ──────────────────────────────────────────────
+  add(rbox(3.0, 0.17, 2.3, 0.018), std(P.slab, { roughness: 0.8, bumpMap: grain([4, 3], 4), bumpScale: 0.7 }), 0, -0.085, -0.10);
+  for (const s of [-1, 1]) { add(rbox(0.22, 0.30, 0.22, 0.02), steel, s * 1.60, -0.05, -0.86); for (const y of [-0.14, 0.05]) add(new T.CylinderGeometry(0.045, 0.045, 0.24, 24).rotateZ(Math.PI / 2), std('#20262f', { roughness: 0.5 }), s * 1.70, y, -0.86); }
+  const edge = canvasTexture(2048, 116, (g, w, h) => { g.fillStyle = isLight ? '#3c4a63' : '#101a29'; g.fillRect(0, 0, w, h); g.fillStyle = isLight ? '#ffd27a' : '#f0bd58'; g.font = '600 58px ' + SANS; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('the floor is rising'.toUpperCase().split('').join('\u2009'), w / 2, h / 2 + 3); });
+  add(new T.PlaneGeometry(2.93, 0.166 * 0.93), std('#fff', { map: edge, roughness: 0.6 }), 0, -0.085, 1.0508, scene, false);
+  const chev = [-1, 1].flatMap(s => [0, 1, 2].map(i => { const sh = new T.Shape([[-.042,-.018],[0,.020],[.042,-.018],[.042,-.002],[0,.036],[-.042,-.002]].map(p => new T.Vector2(...p)));
+    const m = new T.MeshBasicMaterial(); add(new T.ShapeGeometry(sh), m, s * 1.12, -0.140 + i * 0.045, 1.052, scene, false); return { m, i }; }));
+  const chevC = new T.Color('#ffb52e');
+
+  // ── A board that stands, then lies down to become a stage ─────────────
+  const PW = 1.16, PH = 1.50, stand = new T.Group(); stand.position.set(0, 0.035, 0.42); scene.add(stand);
+  add(rbox(PW + 0.12, PH + 0.12, 0.045, 0.02), std('#fff', { map: wood(P.board, 1, [0.6, 0.6]), roughness: 0.45 }), 0, PH / 2 + 0.04, -0.028, stand);
+  add(rbox(0.34, 0.07, 0.03, 0.01), std('#7f8896', { metalness: 0.7, roughness: 0.6 }), 0, PH + 0.045, 0.012, stand);
+  const page = liveCanvas(928, 1200), pageG = new T.PlaneGeometry(PW, PH, 20, 24);
+  { const p = pageG.attributes.position; for (let i = 0; i < p.count; i++) { const u = p.getX(i) / PW, v = 0.5 - p.getY(i) / PH, q = Math.max(0, Math.abs(u) + v - 0.95); p.setZ(i, 0.005 + 0.32 * q * q); } pageG.computeVertexNormals(); }
+  add(pageG, std('#fff', { map: page.tex, roughness: 0.88, side: T.DoubleSide }), 0, PH / 2 + 0.03, 0.002, stand);
+  const strut = add(rbox(0.05, 1.05, 0.03, 0.01), steel, 0, 0.5, -0.30); 
+
+  const pencil = new T.Group(); pencil.position.set(0.88, 0.022, 0.70); pencil.rotation.y = 0.5; scene.add(pencil);
+  add(new T.CylinderGeometry(0.02, 0.02, 0.42, 6).rotateZ(Math.PI / 2), std('#e0a52c', { roughness: 0.4 }), 0, 0, 0, pencil);
+  add(new T.ConeGeometry(0.02, 0.06, 6).rotateZ(Math.PI / 2), std('#d9b98a'), -0.24, 0, 0, pencil); add(new T.ConeGeometry(0.007, 0.02, 6).rotateZ(Math.PI / 2), std('#222'), -0.262, 0, 0, pencil);
+  add(new T.CylinderGeometry(0.021, 0.021, 0.035, 16).rotateZ(Math.PI / 2), std('#c9ced6', { metalness: 1, roughness: 0.3 }), 0.225, 0, 0, pencil); add(new T.CylinderGeometry(0.019, 0.019, 0.04, 16).rotateZ(Math.PI / 2), std('#c96a62'), 0.26, 0, 0, pencil);
+
+  // ── What's on the page ────────────────────────────────────────────────
+  const INK = '#33405c', wob = Array.from({ length: 200 }, () => rng() - 0.5);
+  const NOTES = [['Revenue','$4,200',1],['  Signs (lg)','$2,800'],['  Signs (sm)','$1,400'],[],['Costs','',1],['  Materials','$1,150',0,'$1,320'],['  Rent','$600'],['Net???','~$2,280',2]];
+  const HANDT = [['','Jan','Feb','Mar'],['Rev','42','58','37'],['Cost','18','24','15'],['Net','24','34','22'],['Tax','6','8','5'],['','18','26','17'],['Adj','3','4','2'],['Tot','15','22','15']];
+  const SHEET = [['','Q1','Q2','Q3'],['Rev','142','158','171'],['COGS','68','74','79'],['Gross','=B2-B3','=C2-C3','=D2-D3'],['OpEx','32','35','38'],['EBIT','=B4-B5','=C4-C5','=D4-D5'],['Tax','=B6*.25','=C6*.25','=D6*.25'],['Net','=B6-B7','=C6-C7','=D6-D7'],['Mgn','=B8/B2','=C8/C2','=D8/D2']];
+  const BOOK = SHEET.map((r, i) => [...r, i === 0 ? 'YTD' : i === 6 || i === 8 ? '' : '=SUM']);
+  const X0 = 70, Y0 = 90, GW = 788, GH = 930;
+  const draws = [
+    g => { g.strokeStyle = 'rgba(70,110,170,.22)'; g.lineWidth = 2; for (let y = 150; y < 1150; y += 62) { g.beginPath(); g.moveTo(40, y); g.lineTo(888, y); g.stroke(); }
+      g.strokeStyle = 'rgba(200,80,70,.35)'; g.beginPath(); g.moveTo(112, 20); g.lineTo(112, 1180); g.stroke();
+      NOTES.forEach((n, i) => { if (!n.length) return; const y = 196 + i * 124; g.save(); g.translate(0, y); g.rotate(wob[i] * 0.022); g.fillStyle = g.strokeStyle = INK; g.lineCap = 'round';
+        g.font = `${n[2] ? 72 : 60}px ${HAND}`; g.textAlign = 'left'; g.fillText(n[0], 136, 0); g.fillText(n[1], 580 + wob[i+20] * 26, 0);
+        if (n[3]) { g.lineWidth = 6; g.strokeStyle = '#a63b33'; g.beginPath(); g.moveTo(566, -16); g.lineTo(782, -28); g.stroke(); g.fillStyle = '#a63b33'; g.font = '52px ' + HAND; g.fillText(n[3], 650, -62); }
+        if (n[2] === 2) { g.lineWidth = 5; for (const q of [20, 32]) { g.beginPath(); g.moveTo(566, q); g.quadraticCurveTo(690, q + 9, 838, q - 5); g.stroke(); } } g.restore(); }); },
+    g => { const cw = GW / 4, rh = GH / 8; g.strokeStyle = 'rgba(51,64,92,.5)'; g.lineWidth = 4; g.lineCap = 'round';
+      for (let r = 0; r <= 8; r++) { const y = Y0 + r * rh; g.beginPath(); g.moveTo(X0 - 12, y + wob[r] * 12); g.bezierCurveTo(X0 + GW * .3, y + wob[r+9] * 16, X0 + GW * .7, y + wob[r+18] * 16, X0 + GW + 12, y + wob[r+27] * 12); g.stroke(); }
+      for (let c = 0; c <= 4; c++) { const x = X0 + c * cw; g.beginPath(); g.moveTo(x + wob[c+40] * 12, Y0 - 12); g.bezierCurveTo(x + wob[c+45] * 16, Y0 + GH * .3, x + wob[c+50] * 16, Y0 + GH * .7, x + wob[c+55] * 12, Y0 + GH + 12); g.stroke(); }
+      g.fillStyle = INK; g.textAlign = 'center'; HANDT.forEach((row, r) => row.forEach((v, c) => { const i = r * 4 + c; g.save(); g.translate(X0 + (c + .5) * cw + wob[i+60] * 18, Y0 + (r + .5) * rh + 20 + wob[i+95] * 12); g.rotate(wob[i+130] * 0.10); g.font = '62px ' + HAND; g.fillText(v, 0, 0); g.restore(); })); },
+    g => table(g, SHEET, GW, GH),
+    g => { table(g, BOOK, GW, GH); ['P&L','BS','CF','Proj'].forEach((n, i) => { const x = X0 + i * 176; g.fillStyle = i ? '#cfd6e2' : '#2f6ee0'; g.beginPath(); g.roundRect(x, Y0 + GH + 14, 164, 74, [0, 0, 16, 16]); g.fill(); g.fillStyle = i ? '#4a5a76' : '#fff'; g.font = '600 36px ' + SANS; g.textAlign = 'center'; g.fillText(n, x + 82, Y0 + GH + 64); }); }
+  ];
+  function table(g, data, w, h) {
+    const R = data.length, C = data[0].length, cw = w / C, rh = h / R;
+    g.fillStyle = '#d5dfef'; g.fillRect(X0, Y0, w, rh); g.fillStyle = '#e4eaf3'; g.fillRect(X0, Y0 + rh, cw, h - rh);
+    g.strokeStyle = 'rgba(70,100,150,.55)'; g.lineWidth = 2.5; for (let r = 0; r <= R; r++) { g.beginPath(); g.moveTo(X0, Y0 + r * rh); g.lineTo(X0 + w, Y0 + r * rh); g.stroke(); } for (let c = 0; c <= C; c++) { g.beginPath(); g.moveTo(X0 + c * cw, Y0); g.lineTo(X0 + c * cw, Y0 + h); g.stroke(); }
+    g.textAlign = 'center'; data.forEach((row, r) => row.forEach((v, c) => { const f = v[0] === '='; g.fillStyle = f ? '#1f5fd0' : '#2b3750'; g.font = f ? `${C > 4 ? 32 : 38}px ${MONO}` : `${r && c ? 500 : 700} ${C > 4 ? 42 : 48}px ${SANS}`; g.fillText(v, X0 + (c + .5) * cw, Y0 + (r + .5) * rh + 15); }));
+  }
+  let pk = '';
+  function drawPage(a, b, k, dim) {
+    const key = [a, b, Math.round(k * 30), Math.round(dim * 30)].join(); if (key === pk) return; pk = key;
+    const g = page.g; g.globalAlpha = 1; g.fillStyle = P.paper; g.fillRect(0, 0, 928, 1200); g.textBaseline = 'alphabetic';
+    if (a >= 0 && k < 1) { g.save(); g.globalAlpha = (1 - smooth(0, 0.5, k)) * dim; draws[a](g); g.restore(); }
+    if (b >= 0 && k > 0) { g.save(); g.globalAlpha = smooth(0.5, 1, k) * dim; draws[b](g); g.restore(); }
+    page.tex.needsUpdate = true;
   }
 
-  // ── Colours ──
-  var BG       = isLight ? '#f0f2f8' : '#264a73';
-  var RAIL_CLR = isLight ? 'rgba(80,100,140,0.18)' : 'rgba(140,180,220,0.15)';
-  var MARK_CLR = isLight ? 'rgba(40,60,110,0.85)' : 'rgba(160,200,240,0.80)';
-  var DOC_BG   = isLight ? '#f8f6f0' : '#e8e4d8';
-  var DOC_BRD  = isLight ? 'rgba(80,70,50,0.15)' : 'rgba(80,70,50,0.30)';
-  var TXT_CLR2 = isLight ? 'rgba(50,55,70,0.35)' : 'rgba(40,35,25,0.30)';
-  var PENCIL_CLR = isLight ? 'rgba(70,60,40,0.40)' : 'rgba(60,50,30,0.40)';
-  var GRID_CLR = isLight ? 'rgba(80,100,140,0.22)' : 'rgba(100,130,170,0.25)';
-  var FORMULA_CLR = isLight ? 'rgba(60,100,160,0.50)' : 'rgba(80,130,200,0.50)';
-  var TAB_CLR  = isLight ? 'rgba(90,120,170,0.35)' : 'rgba(100,140,200,0.40)';
-  var TAB_BG   = isLight ? '#eceaf0' : '#d8d4c8';
-  var TAB_ACTIVE_BG = isLight ? '#f8f6f0' : '#e8e4d8';
-  var NODE_CLR = isLight ? 'rgba(90,120,170,0.55)' : 'rgba(100,140,200,0.60)';
-  var EDGE_CLR = isLight ? 'rgba(90,120,170,0.30)' : 'rgba(100,140,200,0.35)';
-  var GOLD_CLR = isLight ? 'rgba(180,150,60,0.65)' : 'rgba(210,180,70,0.65)';
-  var ARROW_CLR= isLight ? 'rgba(80,100,140,0.25)' : 'rgba(140,180,220,0.22)';
+  // ── The sheet, off the page ───────────────────────────────────────────
+  const holo = new T.Group(); holo.position.set(0, PH / 2 + 0.03, 0.012); stand.add(holo);
+  const lineM = new T.MeshBasicMaterial({ color: new T.Color(P.holo).multiplyScalar(isLight ? 1 : 1.5), transparent: true, opacity: 0 }), LW = PW * GW / 928, LH = PH * GH / 1200;
+  for (const lv of [0, 1, 2]) { const g = new T.Group(); g.position.z = lv * 0.34; holo.add(g); g.userData.lv = lv;
+    const n = 5, m = 9; for (let i = 0; i <= n; i++) add(new T.BoxGeometry(0.0055, LH, 0.0055), lineM, (i / n - .5) * LW, 0.03, 0, g, false); for (let i = 0; i <= m; i++) add(new T.BoxGeometry(LW, 0.0055, 0.0055), lineM, 0, (i / m - .5) * LH + 0.03, 0, g, false); }
+  const nodeM = new T.MeshStandardMaterial({ color: P.node, emissive: P.node, emissiveIntensity: isLight ? 0.35 : 1.0, roughness: 0.25 }), blueM = new T.MeshStandardMaterial({ color: P.holo, emissive: P.holo, emissiveIntensity: isLight ? 0.25 : 0.7, roughness: 0.25 });
+  const linkM = new T.MeshBasicMaterial({ color: new T.Color(P.node).multiplyScalar(isLight ? 0.9 : 1.1), transparent: true, opacity: 0 });
+  const nodes = Array.from({ length: 21 }, (_, i) => { const lv = i % 3, p = new T.Vector3(((rng() * 6 | 0) / 5 - .5) * LW, ((rng() * 10 | 0) / 9 - .5) * LH + 0.03, 0); return { p, lv, m: add(new T.SphereGeometry(i % 4 ? 0.026 : 0.040, 24, 16), i % 4 ? blueM : nodeM, 0, 0, 0, holo), q: new T.Vector3(), d: rng() * 0.35 }; });
+  const links = []; nodes.forEach((a, i) => nodes.filter(b => b.lv === a.lv + 1).sort((u, v) => u.p.distanceTo(a.p) - v.p.distanceTo(a.p)).slice(0, 2).forEach(b => { const m = add(new T.CylinderGeometry(0.0045, 0.0045, 1, 8), linkM, 0, 0, 0, holo, false); links.push({ m, a, b }); }));
+  const beads = links.map((l, i) => i % 2 ? null : ({ l, m: add(new T.SphereGeometry(0.011, 10, 8), new T.MeshBasicMaterial({ color: new T.Color('#ffe2a0').multiplyScalar(isLight ? 1 : 2) }), 0, 0, 0, holo, false), o: i * 0.21 })).filter(Boolean);
+  const aura = new T.PointLight(P.holo, 0, 3, 2); aura.position.set(0, 0.03, 0.5); holo.add(aura);
 
-  // ── Layout: document is stationary, centred ──
-  var DOCW = 200;
-  var DOCH = 260;
-  var DOC_X = (W - DOCW) / 2;
-  var DOC_Y = (H - DOCH) / 2 - 5;
-  var DOC_CX = DOC_X + DOCW/2;
-  var DOC_CY = DOC_Y + DOCH/2;
+  scene.add(new T.HemisphereLight(isLight ? '#f3f7ff' : '#9dbde8', '#4c4640', P.hemi));
+  keyLight(scene, isLight ? '#fff0da' : '#ffe9cf', P.key, [2.4, 4.6, 4.2], 2.4);
+  const UP = new T.Vector3(0, 1, 0), D = new T.Vector3(), look = new T.Vector3();
 
-  var RAIL_L = DOC_X - 30;
-  var RAIL_R = DOC_X + DOCW + 30;
+  return T0 => {
+    const t = T0 % LOOP, seg = t < T4 ? Math.floor(t / STEP) : 4, s = t - Math.min(seg, 4) * STEP;
+    // one storey per step; then all four back down to the start
+    const q = clamp((t - T5) / BACK), down = q * q * q * (q * (6 * q - 15) + 10);   // soft landing
+    const lift = seg < 4 ? (seg ? seg - 1 + easeInOut(clamp(s / RISE)) : 0) : (3 + easeInOut(clamp(s / MORPH))) * (1 - down);
+    shaft.position.y = -((lift * STOREY + 0.9) % STOREY);
+    const moving = seg === 0 ? 0 : seg < 4 ? Math.sin(Math.PI * clamp(s / RISE)) : Math.sin(Math.PI * clamp(s / MORPH)) + Math.sin(Math.PI * clamp((t - T5) / BACK));
+    const jig = moving * 0.0022 * Math.sin(T0 * 47);
 
-  // ── Timing — 14 second loop, 5 phases ──
-  // Phase 4 gets a longer rise for the morph transition
-  var PHASES = 5;
-  var RISE_T = 0.8;
-  var HOLD_T = 1.2;
-  var PHASE_T = RISE_T + HOLD_T; // 2.0s per phase (phases 0-3)
-  var MORPH_RISE_T = 1.6; // longer rise for phase 3→4 morph
-  var MORPH_PHASE_T = MORPH_RISE_T + HOLD_T; // 2.8s for phase 4
-  var ACTIVE_TIME = 4 * PHASE_T + MORPH_PHASE_T; // 10.8s
-  var LOOP = ACTIVE_TIME + 2.5; // ~13.3s
+    const m = seg < 4 ? 0 : easeInOut(clamp(s / (MORPH * 0.8))) * (1 - easeInOut(clamp((t - T5) / (BACK * 0.85))));
+    const up = seg < 4 ? 0 : smooth(MORPH * 0.45, MORPH + 0.5, s) * (1 - smooth(T5, T5 + BACK * 0.5, t));
+    if (seg < 4) drawPage(seg - 1, seg, seg ? clamp(s / RISE) : 1, 1); else if (t < T5) drawPage(3, -1, 0, 1 - 0.80 * smooth(0, MORPH, s)); else drawPage(-1, 0, clamp((t - T5) / BACK), 1);
 
-  var TOTAL_SCROLL = 750;
-  var NUM_MARKERS = 18;
-  var MARKER_SPACING = TOTAL_SCROLL / (NUM_MARKERS - 1);
+    stand.rotation.x = lerp(-0.16, -Math.PI / 2 + 0.05, m); stand.position.y = 0.035 + 0.05 * m + jig; stand.position.z = lerp(0.35, 0.80, m);
+    strut.rotation.x = lerp(0.30, 1.5, m); strut.position.set(0, lerp(0.50, 0.03, m), lerp(-0.12, -0.2, m)); strut.visible = m < 0.03;
 
-  // ── Seeded line widths ──
-  function seededWidths(seed, n){
-    var out=[], x=seed;
-    for(var i=0;i<n;i++){
-      x=(x*1664525+1013904223)>>>0;
-      out.push(0.3 + (x%1000)/1000 * 0.6);
+    holo.visible = up > 0.001;
+    if (holo.visible) {
+      lineM.opacity = up * 0.75; linkM.opacity = up * 0.7; aura.intensity = up * (isLight ? 0.3 : 0.6);
+      holo.children.forEach(c => { if (c.userData.lv !== undefined) c.position.z = 0.012 + c.userData.lv * 0.36 * up; });
+      nodes.forEach((n, i) => { n.q.set(n.p.x, n.p.y, 0.02 + (n.lv * 0.36 + 0.0) * up + 0.012 * Math.sin(T0 * 1.6 + i) * up); n.m.position.copy(n.q); n.m.scale.setScalar(Math.max(0.001, smooth(n.d, n.d + 0.6, up))); });
+      const join = (a, b, mesh) => { D.subVectors(b, a); const L = Math.max(1e-4, D.length()); mesh.position.addVectors(a, b).multiplyScalar(.5); mesh.scale.set(1, L, 1); mesh.quaternion.setFromUnitVectors(UP, D.divideScalar(L)); };
+      links.forEach(l => join(l.a.q, l.b.q, l.m));
+      beads.forEach(b => { b.m.position.lerpVectors(b.l.a.q, b.l.b.q, (T0 * 0.45 + b.o) % 1); b.m.scale.setScalar(up); });
     }
-    return out;
-  }
-  function seededWobbly(seed, n){
-    var out=[], x=seed;
-    for(var i=0;i<n;i++){
-      x=(x*1664525+1013904223)>>>0;
-      out.push(0.2 + (x%1000)/1000 * 0.5);
-    }
-    return out;
-  }
-  var HAND_LINES = seededWobbly(31, 10);
-
-  // ═══════════════════════════════════════════════════════════════
-  // Phase 0: Paper — handwritten financial scribbles
-  // ═══════════════════════════════════════════════════════════════
-  function drawPhase0(alpha, t){
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    var pad = 18;
-    var lineH = 16;
-    var startY = DOC_Y + pad + 8;
-
-    // Faint ruled lines
-    ctx.strokeStyle = isLight ? 'rgba(160,180,210,0.18)' : 'rgba(100,90,70,0.15)';
-    ctx.lineWidth = 0.5;
-    for(var ri=0; ri<14; ri++){
-      var ry = DOC_Y + pad + ri * lineH;
-      if(ry > DOC_Y + DOCH - pad) break;
-      ctx.beginPath();
-      ctx.moveTo(DOC_X + pad - 4, ry);
-      ctx.lineTo(DOC_X + DOCW - pad + 4, ry);
-      ctx.stroke();
-    }
-
-    // Handwritten financial scribbles
-    ctx.fillStyle = PENCIL_CLR;
-    ctx.textBaseline = 'middle';
-    ctx.lineCap = 'round';
-
-    var lines = [
-      {text: 'Revenue', x: 0, font: '11px Georgia, serif'},
-      {text: '$4,200', x: 0.55, font: '12px Georgia, serif'},
-      {text: 'Signs (lg)', x: 0.02, font: '10px Georgia, serif'},
-      {text: '$2,800', x: 0.55, font: '10px Georgia, serif'},
-      {text: 'Signs (sm)', x: 0.02, font: '10px Georgia, serif'},
-      {text: '$1,400', x: 0.55, font: '10px Georgia, serif'},
-      {text: '', x: 0, font: '10px Georgia, serif'},
-      {text: 'Costs', x: 0, font: '11px Georgia, serif'},
-      {text: 'Materials', x: 0.02, font: '10px Georgia, serif'},
-      {text: '$1,150', x: 0.55, font: '10px Georgia, serif', strike: true, correction: '$1,320'},
-      {text: 'Rent', x: 0.02, font: '10px Georgia, serif'},
-      {text: '$600', x: 0.55, font: '10px Georgia, serif'},
-      {text: 'Net???', x: 0, font: '11px Georgia, serif'},
-      {text: '~$2,280', x: 0.55, font: '12px Georgia, serif', underline: true},
-    ];
-
-    var lineW = DOCW - pad*2;
-    for(var i=0; i<lines.length; i++){
-      var li = lines[i];
-      var y = startY + i * lineH;
-      if(y > DOC_Y + DOCH - pad - 8) break;
-      if(!li.text) continue;
-      var x = DOC_X + pad + li.x * lineW;
-
-      // Slight wobble per character for handwritten feel
-      var oy = Math.sin(i * 3.7 + 1.2) * 1.2;
-      var ox = Math.cos(i * 2.1 + 0.8) * 0.8;
-      ctx.font = li.font;
-      ctx.textAlign = 'left';
-      ctx.fillText(li.text, x + ox, y + oy);
-
-      // Strikethrough with correction
-      if(li.strike){
-        ctx.save();
-        ctx.strokeStyle = PENCIL_CLR;
-        ctx.lineWidth = 0.8;
-        var tw = ctx.measureText(li.text).width;
-        ctx.beginPath();
-        ctx.moveTo(x + ox - 2, y + oy + Math.sin(i*1.3)*0.5);
-        ctx.lineTo(x + ox + tw + 2, y + oy + Math.sin(i*1.3+3)*0.8);
-        ctx.stroke();
-        ctx.restore();
-        // Correction squeezed above
-        ctx.font = '9px Georgia, serif';
-        ctx.fillText(li.correction, x + ox + tw + 6, y + oy - 5);
-      }
-
-      // Underline
-      if(li.underline){
-        ctx.save();
-        ctx.strokeStyle = PENCIL_CLR;
-        ctx.lineWidth = 0.9;
-        var tw2 = ctx.measureText(li.text).width;
-        ctx.beginPath();
-        ctx.moveTo(x + ox - 1, y + oy + 7);
-        var segs = 4;
-        for(var s=1; s<=segs; s++){
-          ctx.lineTo(x + ox + tw2 * s/segs, y + oy + 7 + Math.sin(s*2.3)*0.6);
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    ctx.restore();
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // Phase 1: Handwritten numbers in a table
-  // ═══════════════════════════════════════════════════════════════
-  function drawPhase1(alpha, t){
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    var pad = 18;
-    var cols = 4;
-    var rows = 8;
-    var cellW = (DOCW - pad*2) / cols;
-    var cellH = 22;
-    var startX = DOC_X + pad;
-    var startY = DOC_Y + pad + 10;
-
-    // Draw faint hand-drawn grid lines
-    ctx.strokeStyle = isLight ? 'rgba(100,90,70,0.18)' : 'rgba(80,70,50,0.18)';
-    ctx.lineWidth = 0.6;
-    ctx.lineCap = 'round';
-
-    // Horizontal lines (wobbly)
-    for(var r=0; r<=rows; r++){
-      var y = startY + r * cellH;
-      if(y > DOC_Y + DOCH - pad) break;
-      ctx.beginPath();
-      ctx.moveTo(startX, y);
-      for(var s=1; s<=8; s++){
-        var wx = startX + (DOCW - pad*2) * s / 8;
-        var wobble = Math.sin(r * 2.3 + s * 1.7) * 0.8;
-        ctx.lineTo(wx, y + wobble);
-      }
-      ctx.stroke();
-    }
-
-    // Vertical lines (wobbly)
-    for(var c=0; c<=cols; c++){
-      var x = startX + c * cellW;
-      ctx.beginPath();
-      ctx.moveTo(x, startY);
-      for(var s=1; s<=6; s++){
-        var wy = startY + rows * cellH * s / 6;
-        if(wy > DOC_Y + DOCH - pad) wy = DOC_Y + DOCH - pad;
-        var wobble = Math.sin(c * 3.1 + s * 2.5) * 0.7;
-        ctx.lineTo(x + wobble, wy);
-      }
-      ctx.stroke();
-    }
-
-    // Handwritten numbers
-    ctx.font = '11px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = PENCIL_CLR;
-
-    var numbers = [
-      ['', 'Jan', 'Feb', 'Mar'],
-      ['Rev', '42', '58', '37'],
-      ['Cost', '18', '24', '15'],
-      ['Net', '24', '34', '22'],
-      ['Tax', '6', '8', '5'],
-      ['', '18', '26', '17'],
-      ['Adj', '3', '4', '2'],
-      ['Tot', '15', '22', '15'],
-    ];
-
-    for(var r=0; r<rows; r++){
-      for(var c=0; c<cols; c++){
-        var y = startY + r * cellH + cellH/2;
-        if(y > DOC_Y + DOCH - pad - 5) break;
-        var x = startX + c * cellW + cellW/2;
-        var val = numbers[r] ? (numbers[r][c] || '') : '';
-        // Slight random offset for handwritten feel
-        var ox = Math.sin(r*3.1+c*7.2) * 1.5;
-        var oy = Math.cos(r*5.3+c*2.1) * 1.0;
-        ctx.fillText(val, x + ox, y + oy);
-      }
-    }
-
-    ctx.restore();
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // Phase 2: Clean grid with formulas
-  // ═══════════════════════════════════════════════════════════════
-  function drawPhase2(alpha, t){
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    var pad = 14;
-    var cols = 4;
-    var rows = 9;
-    var cellW = (DOCW - pad*2) / cols;
-    var cellH = 20;
-    var startX = DOC_X + pad;
-    var startY = DOC_Y + pad + 6;
-
-    // Header row background
-    ctx.fillStyle = isLight ? 'rgba(90,120,170,0.10)' : 'rgba(80,110,160,0.12)';
-    ctx.fillRect(startX, startY, DOCW - pad*2, cellH);
-
-    // Row header column background
-    ctx.fillStyle = isLight ? 'rgba(90,120,170,0.06)' : 'rgba(80,110,160,0.07)';
-    ctx.fillRect(startX, startY, cellW, rows * cellH);
-
-    // Clean grid lines
-    ctx.strokeStyle = GRID_CLR;
-    ctx.lineWidth = 0.7;
-    for(var r=0; r<=rows; r++){
-      var y = startY + r * cellH;
-      if(y > DOC_Y + DOCH - pad) break;
-      ctx.beginPath();
-      ctx.moveTo(startX, y);
-      ctx.lineTo(startX + cols * cellW, y);
-      ctx.stroke();
-    }
-    for(var c=0; c<=cols; c++){
-      var x = startX + c * cellW;
-      var maxY = Math.min(startY + rows * cellH, DOC_Y + DOCH - pad);
-      ctx.beginPath();
-      ctx.moveTo(x, startY);
-      ctx.lineTo(x, maxY);
-      ctx.stroke();
-    }
-
-    // Cell contents
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    var data = [
-      ['', 'Q1', 'Q2', 'Q3'],
-      ['Rev', '142', '158', '171'],
-      ['COGS', '68', '74', '79'],
-      ['Gross', '=B2-B3', '=C2-C3', '=D2-D3'],
-      ['OpEx', '32', '35', '38'],
-      ['EBIT', '=B4-B5', '=C4-C5', '=D4-D5'],
-      ['Tax', '=B6*.25', '=C6*.25', '=D6*.25'],
-      ['Net', '=B6-B7', '=C6-C7', '=D6-D7'],
-      ['Mgn', '=B8/B2', '=C8/C2', '=D8/D2'],
-    ];
-
-    for(var r=0; r<rows; r++){
-      for(var c=0; c<cols; c++){
-        var y = startY + r * cellH + cellH/2;
-        if(y > DOC_Y + DOCH - pad - 5) break;
-        var x = startX + c * cellW + cellW/2;
-        var val = data[r] ? (data[r][c] || '') : '';
-        var isFormula = val.charAt(0) === '=';
-        ctx.font = isFormula ? '8px monospace' : (r===0 ? 'bold 9px sans-serif' : '9px sans-serif');
-        ctx.fillStyle = isFormula ? FORMULA_CLR : TXT_CLR2;
-        ctx.fillText(val, x, y);
-      }
-    }
-
-    ctx.restore();
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // Phase 3: Tabs of grids (multiple sheet tabs)
-  // ═══════════════════════════════════════════════════════════════
-  function drawPhase3(alpha, t){
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    var pad = 14;
-
-    // Sheet tabs at bottom of doc
-    var tabH = 16;
-    var tabW = 40;
-    var tabY = DOC_Y + DOCH - tabH - 2;
-    var tabNames = ['P&L', 'BS', 'CF', 'Proj'];
-    var activeTab = 0;
-
-    for(var ti=0; ti<tabNames.length; ti++){
-      var tx = DOC_X + pad + ti * (tabW + 3);
-      ctx.fillStyle = ti === activeTab ? TAB_ACTIVE_BG : TAB_BG;
-      roundRect(ctx, tx, tabY, tabW, tabH, 2);
-      ctx.fill();
-      ctx.strokeStyle = GRID_CLR;
-      ctx.lineWidth = 0.6;
-      roundRect(ctx, tx, tabY, tabW, tabH, 2);
-      ctx.stroke();
-      ctx.fillStyle = ti === activeTab ? (isLight ? 'rgba(50,55,70,0.55)' : 'rgba(40,35,25,0.55)') : (isLight ? 'rgba(50,55,70,0.25)' : 'rgba(40,35,25,0.25)');
-      ctx.font = '8px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(tabNames[ti], tx + tabW/2, tabY + tabH/2);
-    }
-
-    // Active sheet: compact grid
-    var cols = 5;
-    var rows = 9;
-    var cellW = (DOCW - pad*2) / cols;
-    var cellH = 18;
-    var startX = DOC_X + pad;
-    var startY = DOC_Y + pad + 4;
-    var maxGridY = tabY - 6;
-
-    // Header row
-    ctx.fillStyle = isLight ? 'rgba(90,120,170,0.10)' : 'rgba(80,110,160,0.12)';
-    ctx.fillRect(startX, startY, DOCW - pad*2, cellH);
-
-    // Row header col
-    ctx.fillStyle = isLight ? 'rgba(90,120,170,0.06)' : 'rgba(80,110,160,0.07)';
-    ctx.fillRect(startX, startY, cellW, Math.min(rows * cellH, maxGridY - startY));
-
-    // Grid
-    ctx.strokeStyle = GRID_CLR;
-    ctx.lineWidth = 0.5;
-    for(var r=0; r<=rows; r++){
-      var y = startY + r * cellH;
-      if(y > maxGridY) break;
-      ctx.beginPath();
-      ctx.moveTo(startX, y);
-      ctx.lineTo(startX + cols * cellW, y);
-      ctx.stroke();
-    }
-    for(var c=0; c<=cols; c++){
-      var x = startX + c * cellW;
-      ctx.beginPath();
-      ctx.moveTo(x, startY);
-      ctx.lineTo(x, Math.min(startY + rows * cellH, maxGridY));
-      ctx.stroke();
-    }
-
-    // Data with some cell references and formulas
-    var data = [
-      ['', 'Q1', 'Q2', 'Q3', 'YTD'],
-      ['Rev', '142', '158', '171', '=SUM'],
-      ['COGS', '68', '74', '79', '=SUM'],
-      ['Gross', '=B2-B3', '=C2-C3', '=D2-D3', '=SUM'],
-      ['OpEx', '32', '35', '38', '=SUM'],
-      ['EBIT', '=B4-B5', '=C4-C5', '=D4-D5', '=SUM'],
-      ['Tax%', '25%', '25%', '25%', ''],
-      ['Net', '=B6*(1-B7)', '=...', '=...', '=SUM'],
-      ['Mgn%', '=B8/B2', '=...', '=...', ''],
-    ];
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for(var r=0; r<rows; r++){
-      for(var c=0; c<cols; c++){
-        var y = startY + r * cellH + cellH/2;
-        if(y > maxGridY - 4) break;
-        var x = startX + c * cellW + cellW/2;
-        var val = data[r] ? (data[r][c] || '') : '';
-        var isFormula = val.charAt(0) === '=';
-        ctx.font = isFormula ? '7px monospace' : (r===0 ? 'bold 8px sans-serif' : '8px sans-serif');
-        ctx.fillStyle = isFormula ? FORMULA_CLR : TXT_CLR2;
-        ctx.fillText(val, x, y);
-      }
-    }
-
-    // Subtle stacked-sheets effect behind the doc (depth cue for multiple tabs)
-    ctx.globalAlpha = alpha * 0.3;
-    ctx.strokeStyle = DOC_BRD;
-    ctx.lineWidth = 0.6;
-    roundRect(ctx, DOC_X + 3, DOC_Y + 3, DOCW, DOCH, 4);
-    ctx.stroke();
-    roundRect(ctx, DOC_X + 6, DOC_Y + 6, DOCW, DOCH, 4);
-    ctx.stroke();
-
-    ctx.restore();
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // Phase 4: 3D hologram with morphing grid
-  // morphP: 0 = flat spreadsheet grid, 1 = full 3D perspective
-  // ═══════════════════════════════════════════════════════════════
-
-  // Phase 3 (flat) grid geometry
-  var P3_PAD = 14;
-  var P3_COLS = 5;
-  var P3_ROWS = 9;
-  var P3_CELL_W = (DOCW - P3_PAD*2) / P3_COLS;
-  var P3_CELL_H = 18;
-  var P3_START_X = DOC_X + P3_PAD;
-  var P3_START_Y = DOC_Y + P3_PAD + 4;
-  var P3_TAB_H = 16;
-  var P3_MAX_Y = DOC_Y + DOCH - P3_TAB_H - 8;
-  var P3_GRID_W = P3_COLS * P3_CELL_W;
-  var P3_GRID_H = Math.min(P3_ROWS * P3_CELL_H, P3_MAX_Y - P3_START_Y);
-
-  // Phase 4 (3D) grid geometry
-  var P4_PAD = 16;
-  var P4_GRID_W = DOCW - P4_PAD*2 - 20;
-  var P4_GRID_H = P4_GRID_W * 0.5;
-  var P4_GRID_CX = DOC_CX;
-  var P4_GRID_CY = DOC_CY + 30;
-  var P4_SKEW = 15;
-  var P4_ROWS = 6;
-  var P4_COLS = 6;
-
-  function drawPhase4(alpha, t, morphP){
-    if(morphP === undefined) morphP = 1;
-    var mp = eio(morphP);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    // ── Interpolate grid geometry ──
-    // Flat source: rectangle from P3 grid area
-    // 3D target: skewed perspective grid
-
-    // Flat grid corners
-    var flatL = P3_START_X;
-    var flatR = P3_START_X + P3_GRID_W;
-    var flatT = P3_START_Y;
-    var flatB = P3_START_Y + P3_GRID_H;
-
-    // 3D grid corners (with skew)
-    var tgtTL_x = P4_GRID_CX - P4_GRID_W/2 + (-0.5)*P4_SKEW;
-    var tgtTR_x = P4_GRID_CX + P4_GRID_W/2 + (-0.5)*P4_SKEW;
-    var tgtBL_x = P4_GRID_CX - P4_GRID_W/2 + (0.5)*P4_SKEW;
-    var tgtBR_x = P4_GRID_CX + P4_GRID_W/2 + (0.5)*P4_SKEW;
-    var tgtT_y = P4_GRID_CY - P4_GRID_H/2;
-    var tgtB_y = P4_GRID_CY + P4_GRID_H/2;
-
-    // Interpolated corners
-    var cTL_x = lerp(flatL, tgtTL_x, mp);
-    var cTR_x = lerp(flatR, tgtTR_x, mp);
-    var cBL_x = lerp(flatL, tgtBL_x, mp);
-    var cBR_x = lerp(flatR, tgtBR_x, mp);
-    var cT_y  = lerp(flatT, tgtT_y, mp);
-    var cB_y  = lerp(flatB, tgtB_y, mp);
-
-    // Number of grid lines interpolates from P3 counts to P4 counts
-    var gRows = Math.round(lerp(P3_ROWS, P4_ROWS, mp));
-    var gCols = Math.round(lerp(P3_COLS, P4_COLS, mp));
-
-    // Grid line color intensifies during morph
-    var gridAlpha = lerp(0.22, 0.35, mp);
-    ctx.strokeStyle = isLight
-      ? 'rgba(90,120,170,' + gridAlpha + ')'
-      : 'rgba(100,140,200,' + gridAlpha + ')';
-    ctx.lineWidth = lerp(0.5, 1.0, mp);
-
-    // Horizontal lines
-    for(var r=0; r<=gRows; r++){
-      var t2 = r / gRows;
-      var lx = lerp(cTL_x, cBL_x, t2);
-      var rx = lerp(cTR_x, cBR_x, t2);
-      var y  = lerp(cT_y, cB_y, t2);
-      ctx.beginPath();
-      ctx.moveTo(lx, y);
-      ctx.lineTo(rx, y);
-      ctx.stroke();
-    }
-
-    // Vertical lines
-    for(var c=0; c<=gCols; c++){
-      var t2 = c / gCols;
-      var topX = lerp(cTL_x, cTR_x, t2);
-      var botX = lerp(cBL_x, cBR_x, t2);
-      ctx.beginPath();
-      ctx.moveTo(topX, cT_y);
-      ctx.lineTo(botX, cB_y);
-      ctx.stroke();
-    }
-
-    // Outer border gets bolder
-    if(mp > 0.2){
-      var borderA = lerp(0, 0.45, clamp((mp-0.2)/0.8, 0, 1));
-      ctx.strokeStyle = isLight
-        ? 'rgba(90,120,170,' + borderA + ')'
-        : 'rgba(100,140,200,' + borderA + ')';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(cTL_x, cT_y);
-      ctx.lineTo(cTR_x, cT_y);
-      ctx.lineTo(cBR_x, cB_y);
-      ctx.lineTo(cBL_x, cB_y);
-      ctx.closePath();
-      ctx.stroke();
-    }
-
-    // ── 3D nodes and edges fade in during second half of morph ──
-    var nodeAlpha = clamp((mp - 0.4) / 0.6, 0, 1);
-    if(nodeAlpha > 0){
-      var nodes = [
-        {x: -0.3, y: -0.2, z: 0.8},
-        {x:  0.3, y: -0.3, z: 0.6},
-        {x: -0.1, y:  0.2, z: 0.9},
-        {x:  0.35, y: 0.15, z: 0.5},
-        {x:  0.0,  y: -0.1, z: 1.0},
-        {x: -0.35, y: 0.0,  z: 0.7},
-        {x:  0.15, y: 0.3,  z: 0.4},
-        {x: -0.2,  y:-0.35, z: 0.6},
-      ];
-
-      var edges = [[0,1],[1,3],[3,6],[6,2],[2,0],[4,0],[4,1],[4,2],[4,3],[5,0],[5,2],[7,0],[7,1]];
-
-      // Use the current interpolated grid center for node positioning
-      var nCX = (cTL_x + cTR_x + cBL_x + cBR_x) / 4;
-      var nCY = (cT_y + cB_y) / 2;
-      var nW = (cTR_x - cTL_x + cBR_x - cBL_x) / 2;
-      var nH = cB_y - cT_y;
-
-      var projected = [];
-      var slow = t * 0.12;
-      // Nodes lift off the grid plane as morph progresses
-      var liftP = clamp((mp - 0.4) / 0.6, 0, 1);
-      for(var ni=0; ni<nodes.length; ni++){
-        var n = nodes[ni];
-        var rx = n.x * Math.cos(slow) - n.y * Math.sin(slow);
-        var ry2 = n.x * Math.sin(slow) + n.y * Math.cos(slow);
-        var sx = nCX + rx * nW * 0.8;
-        var sy = nCY + ry2 * nH * 0.7 - n.z * 55 * liftP;
-        projected.push({x:sx, y:sy, z:n.z});
-      }
-
-      ctx.save();
-      ctx.globalAlpha = alpha * nodeAlpha;
-
-      ctx.strokeStyle = EDGE_CLR;
-      ctx.lineWidth = 0.7;
-      for(var ei=0; ei<edges.length; ei++){
-        var a = projected[edges[ei][0]], b = projected[edges[ei][1]];
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-      }
-
-      // Drop lines (only when lifted)
-      if(liftP > 0.1){
-        ctx.strokeStyle = isLight ? 'rgba(90,120,170,0.10)' : 'rgba(100,140,200,0.10)';
-        ctx.setLineDash([2,3]);
-        for(var ni=0; ni<projected.length; ni++){
-          var p = projected[ni];
-          ctx.beginPath();
-          ctx.moveTo(p.x, p.y);
-          ctx.lineTo(p.x, p.y + nodes[ni].z * 55 * liftP);
-          ctx.stroke();
-        }
-        ctx.setLineDash([]);
-      }
-
-      for(var ni=0; ni<projected.length; ni++){
-        var p = projected[ni];
-        var r = 3 + p.z * 2;
-        ctx.shadowColor = isLight ? 'rgba(90,120,170,0.30)' : 'rgba(100,160,230,0.35)';
-        ctx.shadowBlur = 6 * nodeAlpha;
-        ctx.fillStyle = ni === 4 ? GOLD_CLR : NODE_CLR;
-        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI*2); ctx.fill();
-        ctx.shadowBlur = 0;
-      }
-
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // Scrolling environment
-  // ═══════════════════════════════════════════════════════════════
-  function drawEnvironment(scrollOffset, tAbs, showChevron){
-    ctx.save();
-
-    ctx.strokeStyle = RAIL_CLR;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(RAIL_L, 0); ctx.lineTo(RAIL_L, H); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(RAIL_R, 0); ctx.lineTo(RAIL_R, H); ctx.stroke();
-
-    for(var mi=0; mi<NUM_MARKERS; mi++){
-      var worldY = mi * MARKER_SPACING;
-      var screenY = H + 40 - (worldY - scrollOffset + TOTAL_SCROLL * 0.1);
-      if(screenY < -20 || screenY > H + 20) continue;
-
-      ctx.strokeStyle = MARK_CLR;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(RAIL_L - 10, screenY); ctx.lineTo(RAIL_L + 10, screenY); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(RAIL_R - 10, screenY); ctx.lineTo(RAIL_R + 10, screenY); ctx.stroke();
-    }
-
-    var rivetSpacing = 28;
-    var numRivets = Math.ceil((TOTAL_SCROLL + H) / rivetSpacing);
-    ctx.fillStyle = isLight ? 'rgba(80,100,140,0.10)' : 'rgba(140,180,220,0.08)';
-    for(var ri=0; ri<numRivets; ri++){
-      var wy = ri * rivetSpacing;
-      var sy = H + 40 - (wy - scrollOffset + TOTAL_SCROLL * 0.1);
-      if(sy < -5 || sy > H + 5) continue;
-      ctx.beginPath(); ctx.arc(RAIL_L, sy, 1.5, 0, Math.PI*2); ctx.fill();
-      ctx.beginPath(); ctx.arc(RAIL_R, sy, 1.5, 0, Math.PI*2); ctx.fill();
-    }
-
-    // Blinking up chevron
-    if(showChevron){
-      var arrowCX = W / 2;
-      var arrowY = DOC_Y - 22;
-      var blink = 0.3 + 0.7 * Math.max(0, Math.sin(tAbs * Math.PI * 2 / 1.2));
-      ctx.save();
-      ctx.globalAlpha = blink;
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = isLight ? 'rgba(80,100,140,0.40)' : 'rgba(140,180,220,0.35)';
-      ctx.beginPath();
-      ctx.moveTo(arrowCX - 10, arrowY + 7);
-      ctx.lineTo(arrowCX, arrowY);
-      ctx.lineTo(arrowCX + 10, arrowY + 7);
-      ctx.stroke();
-      ctx.globalAlpha = blink * 0.4;
-      ctx.beginPath();
-      ctx.moveTo(arrowCX - 8, arrowY - 3);
-      ctx.lineTo(arrowCX, arrowY - 9);
-      ctx.lineTo(arrowCX + 8, arrowY - 3);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }
-
-  // ═══════════════════════════════════════════════════════════════
-  // Main loop — non-uniform phase timing
-  // ═══════════════════════════════════════════════════════════════
-  // Phase boundaries: phases 0-3 each take PHASE_T, phase 4 takes MORPH_PHASE_T
-  var phaseBounds = [];
-  for(var pi=0; pi<4; pi++) phaseBounds.push(pi * PHASE_T);
-  phaseBounds.push(4 * PHASE_T); // phase 4 start
-  // phase 4 end = ACTIVE_TIME
-
-  // Get phase info from absolute time
-  function getPhaseInfo(t){
-    if(t >= ACTIVE_TIME) return {seg:-1, segT:0, riseT:0, holdT:0};
-    if(t >= phaseBounds[4]){
-      return {seg:4, segT: t - phaseBounds[4], riseT: MORPH_RISE_T, holdT: HOLD_T};
-    }
-    var seg = Math.min(3, Math.floor(t / PHASE_T));
-    return {seg: seg, segT: t - seg * PHASE_T, riseT: RISE_T, holdT: HOLD_T};
-  }
-
-  // Scroll progress: each phase contributes 1/5 of scroll
-  function getScrollP(t){
-    if(t >= ACTIVE_TIME) return 1.0;
-    var info = getPhaseInfo(t);
-    var base = info.seg / PHASES;
-    if(info.segT < info.riseT){
-      return base + eio(info.segT / info.riseT) / PHASES;
-    }
-    return (info.seg + 1) / PHASES;
-  }
-
-  var drawFns = [drawPhase0, drawPhase1, drawPhase2, drawPhase3];
-  var tAbs = 0, lastTs = null;
-
-  function frame(ts){
-    if(!lastTs) lastTs = ts;
-    var dt = Math.min((ts - lastTs)/1000, 0.05);
-    lastTs = ts;
-    tAbs = (tAbs + dt) % LOOP;
-
-    ctx.fillStyle = BG;
-    ctx.fillRect(0, 0, W, H);
-
-    var pauseTime = LOOP - ACTIVE_TIME;
-    var scrollP = getScrollP(tAbs);
-    var scrollOffset = scrollP * TOTAL_SCROLL;
-
-    // ── Scene-wide fade for loop reset ──
-    var sceneAlpha = 1.0;
-    var resetScroll = false;
-    if(tAbs >= ACTIVE_TIME){
-      var pauseElapsed = tAbs - ACTIVE_TIME;
-      var holdEnd    = pauseTime * 0.30;
-      var fadeOutEnd = pauseTime * 0.60;
-      var blackEnd   = pauseTime * 0.70;
-
-      if(pauseElapsed < holdEnd){
-        sceneAlpha = 1.0;
-      } else if(pauseElapsed < fadeOutEnd){
-        sceneAlpha = 1.0 - eio((pauseElapsed - holdEnd) / (fadeOutEnd - holdEnd));
-      } else if(pauseElapsed < blackEnd){
-        sceneAlpha = 0.0;
-        resetScroll = true;
-      } else {
-        sceneAlpha = eio((pauseElapsed - blackEnd) / (pauseTime - blackEnd));
-        resetScroll = true;
-      }
-    }
-
-    if(resetScroll) scrollOffset = 0;
-
-    ctx.save();
-    ctx.globalAlpha = sceneAlpha;
-
-    var info = getPhaseInfo(tAbs);
-    drawEnvironment(scrollOffset, tAbs, info.seg < 4);
-
-    // ── Document paper visibility ──
-    // Paper visible for phases 0-3, fades out during phase 4 morph
-    var docAlpha = 1.0;
-    if(info.seg === 4){
-      // Fade paper out over first 60% of the morph rise
-      var fadeLen = MORPH_RISE_T * 0.6;
-      docAlpha = info.segT < fadeLen ? 1.0 - eio(info.segT / fadeLen) : 0.0;
-    } else if(info.seg === -1){
-      docAlpha = resetScroll ? 1.0 : 0.0;
-    }
-
-    // ── Draw document paper ──
-    if(docAlpha > 0.01){
-      ctx.save();
-      ctx.globalAlpha = sceneAlpha * docAlpha;
-
-      ctx.fillStyle = isLight ? 'rgba(0,0,0,0.06)' : 'rgba(0,0,0,0.18)';
-      roundRect(ctx, DOC_X+2, DOC_Y+2, DOCW, DOCH, 4);
-      ctx.fill();
-
-      ctx.fillStyle = DOC_BG;
-      roundRect(ctx, DOC_X, DOC_Y, DOCW, DOCH, 4);
-      ctx.fill();
-
-      ctx.strokeStyle = DOC_BRD;
-      ctx.lineWidth = 0.8;
-      roundRect(ctx, DOC_X, DOC_Y, DOCW, DOCH, 4);
-      ctx.stroke();
-
-      ctx.restore();
-    }
-
-    // ── Document content ──
-    if(info.seg >= 0 && info.seg <= 3){
-      // Normal phases 0-3 with crossfade transitions
-      if(info.segT < info.riseT && info.seg > 0){
-        var halfRise = info.riseT / 2;
-        if(info.segT < halfRise){
-          var outP = eio(info.segT / halfRise);
-          drawFns[info.seg-1](1 - outP, tAbs);
-        } else {
-          var inP = eio((info.segT - halfRise) / halfRise);
-          drawFns[info.seg](inP, tAbs);
-        }
-      } else {
-        drawFns[info.seg](1, tAbs);
-      }
-    } else if(info.seg === 4){
-      // Phase 3→4 morph transition
-      var morphP = clamp(info.segT / MORPH_RISE_T, 0, 1);
-
-      // Phase 3 text/tabs fade out over first 40% of morph
-      var textFadeP = clamp(morphP / 0.4, 0, 1);
-      if(textFadeP < 1){
-        drawPhase3(1 - eio(textFadeP), tAbs);
-      }
-
-      // The morphing grid + emerging 3D nodes
-      drawPhase4(1, tAbs, morphP);
-    } else {
-      // Pause period
-      if(sceneAlpha > 0.01){
-        if(resetScroll){
-          drawPhase0(1, tAbs);
-        } else {
-          drawPhase4(1, tAbs, 1);
-        }
-      }
-    }
-
-    ctx.restore();
-
-    // ── "the floor is rising" ──
-    ctx.save();
-    ctx.font = '10px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = isLight ? 'rgba(60,70,100,0.25)' : 'rgba(180,200,230,0.20)';
-    ctx.fillText('the floor is rising', W/2, H - 18);
-    ctx.restore();
-
-    requestAnimationFrame(frame);
-  }
-
-  requestAnimationFrame(frame);
-})();
+    chev.forEach(c => c.m.color.copy(chevC).multiplyScalar(0.18 + (t > T5 ? 0 : 1) * (isLight ? 1.0 : 1.7) * Math.pow(Math.max(0, Math.sin(T0 * 4.2 - c.i * 0.9)), 2)));
+
+    const w = T0 * 2 * Math.PI / LOOP;
+    camera.position.set(lerp(0.75, 1.75, m) + 0.18 * Math.sin(w), lerp(1.30, 2.15, m) + jig, lerp(4.75, 4.15, m)); camera.lookAt(look.set(0, lerp(0.70, 0.56, m), lerp(0, 0.05, m)));
+  };
+});
 </script>
 </body>
 </html>

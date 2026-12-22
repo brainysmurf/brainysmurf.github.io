@@ -1,449 +1,513 @@
 <!DOCTYPE html>
-<html lang="en" style="height:100%">
+<html lang="en">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
-body { display:flex; align-items:center; justify-content:center; height:100%; overflow:hidden; }
-canvas {
-  display:block; width:100%; border-radius:8px;
-  image-rendering: pixelated;
-  image-rendering: -moz-crisp-edges;
-  image-rendering: crisp-edges;
-}
+html, body { height:100%; overflow:hidden; }
+body { background:#16293f center/cover no-repeat; }
+canvas { display:block; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
 <script>
-(function(){
-  var theme = new URLSearchParams(window.location.search).get('theme') || 'dark';
-  var isLight = theme === 'light';
+  document.body.style.backgroundImage = 'url(stills/agent-day-' +
+    (new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark') + '.jpg)';
+</script>
+<script type="module">
+import { T, isLight, clamp, lerp, smooth, easeInOut, makeRng, canvasTexture, noise3, fbm, sdf, bakeSdf, createStage } from './lib/stage.js';
+import { std, rbox, adder, wood, grain, puff } from './lib/kit.js';
 
-  var C = document.getElementById('c'), ctx = C.getContext('2d');
-  var W = 340, H = 210;              // low-res buffer; CSS scales it 2x to 680x420
-  C.width = W; C.height = H;
-  ctx.imageSmoothingEnabled = false;
+const rng = makeRng(20260927);
+const rnd = (a, b) => a + rng() * (b - a);
+const V = (x, y, z) => new T.Vector3(x, y, z);
 
-  // ── Helpers ──────────────────────────────────────────────────────────
-  function px(x,y,w,h,col){ ctx.fillStyle = col; ctx.fillRect(x|0, y|0, w|0, h|0); }
-  function clamp(v,a,b){ return v<a?a:v>b?b:v; }
-  function lerp(a,b,t){ return a+(b-a)*t; }
-  function eout(x){ return 1-Math.pow(1-x,3); }
-  function rnd(a,b){ return a + Math.random()*(b-a); }
-  function hex(c){ return [parseInt(c.slice(1,3),16),parseInt(c.slice(3,5),16),parseInt(c.slice(5,7),16)]; }
-  function h2(v){ v = clamp(Math.round(v),0,255).toString(16); return v.length<2 ? '0'+v : v; }
-  function mix(c1,c2,t){
-    var a=hex(c1), b=hex(c2);
-    return '#'+h2(lerp(a[0],b[0],t))+h2(lerp(a[1],b[1],t))+h2(lerp(a[2],b[2],t));
-  }
+const P = isLight ? {
+  wall:'#93a7c4', floor:'#a98d6d', desk:'#c9a67c', trim:'#f3f4f6', metal:'#8a93a3',
+  knit:'#41577f', hair:'#2b211c', skin:'#b98262', chair:'#39414f', plastic:'#2d3441',
+  keys:'#eceff4', mug:'#f0ede6', leaf:'#5b8a57', pot:'#d8d3c8',
+  sun:3.0, hemi:0.62, env:0.36, cloud:[0.88,0.90,0.95], exposure:0.86
+} : {
+  wall:'#2c4a6e', floor:'#3a3029', desk:'#6d4a33', trim:'#1b2c44', metal:'#59667a',
+  knit:'#3d5a86', hair:'#1b1513', skin:'#a87356', chair:'#161d29', plastic:'#10151e',
+  keys:'#29354a', mug:'#d9d3c4', leaf:'#3e6b48', pot:'#8f5a3c',
+  sun:2.6, hemi:0.42, env:0.26, cloud:[0.62,0.74,0.95], exposure:1.05
+};
+const GOLD = new T.Color('#ffc04a');
 
-  // ── Palette ──────────────────────────────────────────────────────────
-  var P = isLight ? {
-    wallHi:'#dfe4ee', wallLo:'#c6cedd', floor:'#9aa6bb', skirt:'#8a97ae',
-    shelf:'#8b98ae', boxDim:'#aab4c6', boxEdge:'#7b89a1',
-    cloud:'#eef1f7', cloudTop:'#ffffff', cloudEdge:'#b3bccd',
-    deskTop:'#8d9bb2', deskLeg:'#6f7d95',
-    body:'#46577a', bodyDark:'#36455f',
-    mon:'#41506e', monEdge:'#2f3c55',
-    screen:'#1c2b44', pane:'#25375420', paneEdge:'#3d5175',
-    dim:'#67799b', accent:'#d99a2b', hot:'#f2c563', rim:'#b59a66',
-    glow:'rgba(217,154,43,0.09)', steam:'rgba(255,255,255,0.5)'
-  } : {
-    wallHi:'#22405f', wallLo:'#16293f', floor:'#0e1b2c', skirt:'#0a1522',
-    shelf:'#2b4b70', boxDim:'#1b3350', boxEdge:'#31547d',
-    cloud:'#2b4b70', cloudTop:'#3d6694', cloudEdge:'#122437',
-    deskTop:'#2b4b70', deskLeg:'#1b3350',
-    body:'#101f33', bodyDark:'#060e18',
-    mon:'#152740', monEdge:'#0a1522',
-    screen:'#0b1930', pane:'#122744', paneEdge:'#1f3f66',
-    dim:'#6f8fb5', accent:'#e8c860', hot:'#f7e6ae', rim:'#6d6444',
-    glow:'rgba(232,200,96,0.10)', steam:'rgba(210,228,250,0.35)'
-  };
-  P.dim = isLight ? '#67799b' : '#6f8fb5';
-  P.rimSoft = mix(P.body, P.rim, 0.45);
-  P.mug = '#14181f';
-  P.mugRim = mix(P.mug, isLight ? '#ffffff' : P.rim, 0.55);
-  document.body.style.background = isLight ? '#eef1f6' : '#1E3A5F';
+createStage({
+  fov: 36.5, exposure: P.exposure, env: P.env,
+  bloom: { strength: isLight ? 0.14 : 0.24, radius: 0.5, threshold: isLight ? 1.35 : 1.05 },
+  dof: { focus: 3.05, aperture: 0.0011, maxblur: 0.004 }
+}, ({ scene, camera, renderer }) => {
 
-  // ── Layout ───────────────────────────────────────────────────────────
-  var FLOOR = 178;
-  var WIN = { x:262, y:32, w:62, h:56 };
-  var DESK = { x:36, y:146, w:270, h:5 };
-  var MON  = { x:124, y:58, w:132, h:80 };
-  var SCR  = { x:128, y:62, w:124, h:60 };
-  var CLOUD = { x:5, y:4, w:116, h:78 };
-  // the classic thought bubble: eight fat lobes around the rim, small fills inside
-  var PUFFS = [ {x:66,y:26,r:18}, {x:41,y:31,r:17}, {x:91,y:32,r:16},
-                {x:103,y:45,r:14}, {x:88,y:57,r:16}, {x:62,y:60,r:16},
-                {x:39,y:57,r:16}, {x:23,y:45,r:14},
-                {x:64,y:43,r:15}, {x:46,y:43,r:13}, {x:82,y:43,r:13} ];
-  var KEY = { x:104, y:141, w:46, h:5 };
-  var MUG = { x:162, y:139 };
+  const add = adder(scene);
 
-  // ── What's in the cloud: everything already finished ─────────────────
-  var slots = [];
-  var ROWS = [ { y:33, n:4, x:41 }, { y:42, n:5, x:35 }, { y:51, n:4, x:41 } ];
-  for (var r=0;r<ROWS.length;r++){
-    for (var i=0;i<ROWS[r].n;i++){
-      slots.push({ x: ROWS[r].x + i*11, y: ROWS[r].y, w:8, h:5, lit: Math.random()*0.35 });
+  // ── Surfaces ──────────────────────────────────────────────────────────
+  const plaster = grain([4, 3]);
+  const knit = canvasTexture(64, 64, (g) => {
+    g.fillStyle = '#555'; g.fillRect(0, 0, 64, 64);
+    g.strokeStyle = '#ddd'; g.lineWidth = 7; g.lineCap = 'round';
+    for (let y = -16; y < 80; y += 16) for (let x = 0; x < 64; x += 32) {
+      g.beginPath(); g.moveTo(x + 3, y); g.lineTo(x + 16, y + 13); g.lineTo(x + 29, y); g.stroke();
     }
+  }, { srgb: false, repeat: [1, 1] });
+
+  // ── Room: wall with a real opening, so the sun comes through it ───────
+  const WIN = { x: 1.06, y: 1.62, w: 0.78, h: 0.94, z: -0.95 };
+  const wallShape = new T.Shape([[-4,-0.2],[4,-0.2],[4,4],[-4,4]].map(p => new T.Vector2(...p)));
+  wallShape.holes.push(new T.Path([[-1,-1],[-1,1],[1,1],[1,-1]].map(p =>
+    new T.Vector2(WIN.x + p[0] * WIN.w / 2, WIN.y + p[1] * WIN.h / 2))));
+  add(new T.ExtrudeGeometry(wallShape, { depth: 0.16, bevelEnabled: false }),
+    std(P.wall, { roughness: 0.94, bumpMap: plaster, bumpScale: 0.6, side: T.DoubleSide }), 0, 0, WIN.z - 0.16);
+  const floor = add(new T.PlaneGeometry(9, 9), std('#ffffff', { map: wood(P.floor, 6, [2, 3]), roughness: 0.5 }));
+  floor.rotation.x = -Math.PI / 2;
+
+  const trim = std(P.trim, { roughness: 0.42 });
+  const fr = 0.045;
+  for (const s of [-1, 1]) {
+    add(rbox(fr, WIN.h + fr * 2, 0.09, 0.008), trim, WIN.x + s * (WIN.w + fr) / 2, WIN.y, WIN.z);
+    add(rbox(WIN.w + fr * 2, fr, 0.09, 0.008), trim, WIN.x, WIN.y + s * (WIN.h + fr) / 2, WIN.z);
+  }
+  add(rbox(0.026, WIN.h, 0.04, 0.005), trim, WIN.x, WIN.y, WIN.z - 0.08);
+  add(rbox(WIN.w, 0.026, 0.04, 0.005), trim, WIN.x, WIN.y + 0.05, WIN.z - 0.08);
+  add(rbox(WIN.w + 0.2, 0.035, 0.2, 0.01), trim, WIN.x, WIN.y - WIN.h / 2 - 0.05, WIN.z + 0.08);
+
+  // ── The day outside: 24 seconds from dawn to dawn ─────────────────────
+  const DAY = 24;
+  const SKY = [
+    { at:0.00, top:'#35507f', bot:'#e0a08a', sun:'#ffb68a', i:0.35 },
+    { at:0.20, top:'#4c86c8', bot:'#cfe3f0', sun:'#ffe6c4', i:1.0 },
+    { at:0.50, top:'#4a83c4', bot:'#c3ddee', sun:'#fff1dc', i:1.0 },
+    { at:0.68, top:'#3f5790', bot:'#f0935c', sun:'#ff9a52', i:0.85 },
+    { at:0.80, top:'#0d1730', bot:'#2c3d66', sun:'#7f9fe0', i:0.10 },
+    { at:0.93, top:'#0c152b', bot:'#26375c', sun:'#7f9fe0', i:0.10 },
+    { at:1.00, top:'#35507f', bot:'#e0a08a', sun:'#ffb68a', i:0.35 }
+  ].map(k => ({ at:k.at, i:k.i, top:new T.Color(k.top), bot:new T.Color(k.bot), sun:new T.Color(k.sun) }));
+  const sky = { top:new T.Color(), bot:new T.Color(), sun:new T.Color(), i:1, night:0 };
+  function skyAt(f) {
+    let n = 0; while (n < SKY.length - 2 && f > SKY[n+1].at) n++;
+    const a = SKY[n], b = SKY[n+1], t = smooth(a.at, b.at, f);
+    sky.top.lerpColors(a.top, b.top, t); sky.bot.lerpColors(a.bot, b.bot, t);
+    sky.sun.lerpColors(a.sun, b.sun, t); sky.i = lerp(a.i, b.i, t);
+    sky.night = smooth(0.70, 0.80, f) * (1 - smooth(0.92, 1.0, f));
+  }
+  const skyMat = new T.ShaderMaterial({
+    uniforms: { top:{value:sky.top}, bot:{value:sky.bot}, night:{value:0}, time:{value:0} },
+    vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: `
+      varying vec2 u; uniform vec3 top, bot; uniform float night, time;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(41.3,289.1)))*43758.5453); }
+      void main(){
+        vec3 c = mix(bot, top, smoothstep(.28,.95,u.y)) * mix(1.12, .6, night);
+        vec2 g = u*vec2(46.,34.), id = floor(g), f = fract(g)-.5;
+        float r = h(id);
+        c += step(.9,r) * smoothstep(.16,.0,length(f)) * night * (.7+.6*sin(time*1.5+r*90.));
+        float a = .30+.045*sin(u.x*9.+1.)+.02*sin(u.x*23.), b = .24+.03*sin(u.x*13.+4.);
+        c = mix(c, mix(bot,top,.45)*.62, smoothstep(a+.004,a-.004,u.y));
+        c = mix(c, mix(bot,top,.7)*.30, smoothstep(b+.004,b-.004,u.y));
+        gl_FragColor = vec4(c,1.);
+      }`
+  });
+  add(new T.PlaneGeometry(4.4, 3.2), skyMat, WIN.x - 0.1, WIN.y + 0.25, WIN.z - 1.6, scene, false);
+
+  const sun = new T.DirectionalLight('#fff', 1);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left:-2.6, right:2.6, top:2.6, bottom:-2.6, near:0.5, far:12 });
+  sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.015; sun.shadow.radius = 5;
+  sun.target.position.set(0.1, 0.9, 0.2);
+  scene.add(sun, sun.target);
+  const hemi = new T.HemisphereLight('#fff', '#6b5a4a', P.hemi);
+  scene.add(hemi);
+  const fill = new T.DirectionalLight(isLight ? '#ffffff' : '#9fc0f0', isLight ? 1.0 : 0.75);
+  fill.position.set(-1.5, 2.6, 4);
+  scene.add(fill);
+
+  // ── Desk ──────────────────────────────────────────────────────────────
+  const DESK = 0.74;
+  const deskMat = std('#ffffff', { map: wood(P.desk, 1, [1, 1]), roughness: 0.42 });
+  add(rbox(2.3, 0.04, 0.82, 0.012), deskMat, 0.22, DESK - 0.02, -0.12);
+  const metal = std(P.metal, { metalness: 0.85, roughness: 0.35 });
+  for (const x of [-0.85, 1.29]) {
+    add(rbox(0.05, 0.7, 0.05, 0.008), metal, x, 0.35, -0.12);
+    add(rbox(0.06, 0.03, 0.7, 0.008), metal, x, 0.015, -0.12);
   }
 
-  // ── Four agents, running all day ─────────────────────────────────────
-  var PANE = [];
-  for (var j=0;j<4;j++){
-    PANE.push({
-      x: SCR.x + 2 + (j%2)*62, y: SCR.y + 2 + ((j/2)|0)*30, w:59, h:27,
-      lines: [], t: rnd(0,3), dur: rnd(7,15), state:'run', flash:0, recalled:0, seed: j*13.7
+  // ── Monitor: four agents, running all day ─────────────────────────────
+  const plastic = std(P.plastic, { roughness: 0.38 });
+  const mon = new T.Group();
+  mon.position.set(0.27, 0, -0.30); mon.rotation.y = 0.05;
+  scene.add(mon);
+  const MW = 0.98, MH = 0.52, MY = 1.13;
+  add(rbox(MW + 0.026, MH + 0.026, 0.032, 0.012), plastic, 0, MY, 0, mon);
+  add(rbox(0.07, 0.3, 0.025, 0.01), metal, 0, 0.9, -0.05, mon);
+  add(rbox(0.30, 0.012, 0.2, 0.005), metal, 0, DESK + 0.006, -0.03, mon);
+
+  const SW = 1024, SH = 544;
+  const scr = document.createElement('canvas'); scr.width = SW; scr.height = SH;
+  const sg = scr.getContext('2d');
+  const scrTex = new T.CanvasTexture(scr); scrTex.colorSpace = T.SRGBColorSpace; scrTex.anisotropy = 8;
+  add(new T.PlaneGeometry(MW, MH), new T.MeshBasicMaterial({ map: scrTex, color: new T.Color(1.15,1.15,1.15) }), 0, MY, 0.0165, mon, false);
+
+  T.RectAreaLightUniformsLib.init();
+  const glow = new T.RectAreaLight('#8fb6ff', 1.6, MW, MH);
+  glow.position.set(0, MY, 0.03); glow.rotation.y = Math.PI;
+  mon.add(glow);
+
+  const panes = [0,1,2,3].map(i => ({
+    x: 14 + (i % 2) * 502, y: 14 + (i >> 1) * 262, w: 494, h: 254,
+    lines: [], t: rnd(0, 6), dur: rnd(7, 13), flash: 0, sent: false, done: false, next: 0, recalled: false
+  }));
+  const newLine = () => ({ ind: (rng() * 3 | 0) * 22, w: [rnd(30, 120), rnd(40, 170), rnd(0, 90)], hot: rng() < 0.18, green: rng() < 0.14 });
+  panes.forEach(p => { for (let i = 0; i < 9; i++) p.lines.push(newLine()); });
+  const restart = (p, recalled) => { p.t = 0; p.dur = rnd(7, 13); p.lines = []; p.done = p.sent = false; p.recalled = recalled; };
+
+  function drawScreen(t) {
+    sg.fillStyle = '#0a1322'; sg.fillRect(0, 0, SW, SH);
+    panes.forEach((p, i) => {
+      sg.save(); sg.translate(p.x, p.y);
+      sg.beginPath(); sg.roundRect(0, 0, p.w, p.h, 12); sg.clip();
+      sg.fillStyle = '#13233c'; sg.fillRect(0, 0, p.w, p.h);
+      sg.fillStyle = '#20395d'; sg.fillRect(0, 0, p.w, 32);
+      sg.globalAlpha = p.done ? 1 : 0.6 + 0.4 * Math.sin(t * 4 + i * 2);
+      sg.fillStyle = p.recalled ? '#fff0c0' : '#ffbe45';
+      sg.beginPath(); sg.arc(20, 16, 7, 0, 7); sg.fill();
+      sg.globalAlpha = 1;
+      sg.fillStyle = '#9db8dc'; sg.font = '600 18px ui-monospace, Menlo, monospace';
+      sg.fillText('agent ' + (i + 1), 38, 22);
+      p.lines.forEach((l, n) => {
+        let x = 20 + l.ind; const y = 48 + n * 19;
+        const cols = l.hot ? ['#ffc65a','#e2a63f','#8a7a55'] : l.green ? ['#6fd29a','#4f9f78','#3e6d6c'] : ['#86a9d8','#5f7fae','#44608a'];
+        l.w.forEach((w, k) => { if (w > 14) { sg.fillStyle = cols[k]; sg.beginPath(); sg.roundRect(x, y, w, 8, 4); sg.fill(); x += w + 12; } });
+      });
+      sg.fillStyle = '#20395d'; sg.beginPath(); sg.roundRect(20, p.h - 20, p.w - 40, 7, 4); sg.fill();
+      sg.fillStyle = '#ffbe45'; sg.beginPath(); sg.roundRect(20, p.h - 20, Math.max(7, (p.w - 40) * clamp(p.t / p.dur)), 7, 4); sg.fill();
+      if (p.flash > 0) {
+        sg.globalAlpha = p.flash * 0.75; sg.fillStyle = '#ffd98a'; sg.fillRect(0, 0, p.w, p.h);
+        sg.globalAlpha = Math.min(1, p.flash * 2);
+        sg.strokeStyle = '#3a2a08'; sg.lineWidth = 15; sg.lineCap = sg.lineJoin = 'round';
+        sg.beginPath(); sg.moveTo(p.w/2 - 42, p.h/2 + 6); sg.lineTo(p.w/2 - 10, p.h/2 + 38); sg.lineTo(p.w/2 + 48, p.h/2 - 32); sg.stroke();
+      }
+      sg.restore();
     });
-  }
-  var cards = [];                    // finished work flying to the shelf
-  var recallT = 22;                  // ... and occasionally coming back off it
-
-  function newTask(p, recalled){
-    p.state='run'; p.t=0; p.dur=rnd(7,15); p.lines=[]; p.recalled = recalled?1:0;
+    scrTex.needsUpdate = true;
   }
 
-  // ── Day cycle: four days per loop ────────────────────────────────────
-  var DAY = 24, LOOP = DAY*4;
-  var SKY = [
-    { at:0.00, top:'#2b3f6b', bot:'#8a6f88' },   // dawn
-    { at:0.22, top:'#4a7db5', bot:'#a8cbe4' },   // morning
-    { at:0.50, top:'#4a7db5', bot:'#9dc4e0' },   // afternoon
-    { at:0.70, top:'#39548a', bot:'#b87a5e' },   // dusk
-    { at:0.86, top:'#121f36', bot:'#243f68' },   // night
-    { at:1.00, top:'#2b3f6b', bot:'#8a6f88' }
-  ];
-  function skyAt(f){
-    for (var i=0;i<SKY.length-1;i++){
-      if (f >= SKY[i].at && f <= SKY[i+1].at){
-        var t = (f-SKY[i].at)/(SKY[i+1].at-SKY[i].at);
-        return { top: mix(SKY[i].top, SKY[i+1].top, t), bot: mix(SKY[i].bot, SKY[i+1].bot, t),
-                 night: clamp((f-0.68)/0.18,0,1) * (1-clamp((f-0.94)/0.06,0,1)) };
+  // ── On the desk ───────────────────────────────────────────────────────
+  const kb = new T.Group(); kb.position.set(-0.06, DESK, 0.13); kb.rotation.y = 0.12; scene.add(kb);
+  add(rbox(0.44, 0.018, 0.14, 0.006), plastic, 0, 0.010, 0, kb);
+  const caps = new T.InstancedMesh(rbox(0.0245, 0.011, 0.0245, 0.003), std(P.keys, { roughness: 0.55 }), 75);
+  const m4 = new T.Matrix4();
+  for (let r = 0, n = 0; r < 5; r++) for (let c = 0; c < 15; c++) caps.setMatrixAt(n++, m4.makeTranslation(-0.196 + c * 0.028, 0.022, -0.054 + r * 0.027));
+  caps.castShadow = caps.receiveShadow = true; kb.add(caps);
+
+  const mug = new T.Group(); mug.position.set(0.52, DESK, 0.12); scene.add(mug);
+  const ceramic = new T.MeshPhysicalMaterial({ color: P.mug, roughness: 0.28, clearcoat: 0.6, side: T.DoubleSide });
+  add(new T.LatheGeometry([[0,0],[.034,0],[.039,.005],[.041,.02],[.041,.09],[.0395,.0925],[.037,.09],[.036,.012],[0,.01]].map(p => new T.Vector2(...p)), 48), ceramic, 0, 0, 0, mug);
+  add(new T.TorusGeometry(0.024, 0.0055, 14, 32, Math.PI * 1.15), ceramic, 0.039, 0.047, 0, mug).rotation.z = -Math.PI * 0.575;
+  add(new T.CircleGeometry(0.0365, 40), std('#2a1409', { roughness: 0.4, envMapIntensity: 0.3 }), 0, 0.078, 0, mug, false).rotation.x = -Math.PI / 2;
+  const puffTex = puff();
+  const steam = [0,1,2,3,4,5].map(() => {
+    const s = new T.Sprite(new T.SpriteMaterial({ map: puffTex, transparent: true, depthWrite: false, opacity: 0 }));
+    mug.add(s); return s;
+  });
+
+  const plant = new T.Group(); plant.position.set(1.12, DESK, -0.28); scene.add(plant);
+  add(new T.LatheGeometry([[0,0],[.05,0],[.066,.11],[.070,.115],[.063,.115],[.058,.10],[0,.10]].map(p => new T.Vector2(...p)), 40), std(P.pot, { roughness: 0.8, side: T.DoubleSide }), 0, 0, 0, plant);
+  const leafMat = std(P.leaf, { roughness: 0.48, side: T.DoubleSide });
+  for (let i = 0; i < 17; i++) {
+    const L = rnd(0.16, 0.30), g = new T.PlaneGeometry(0.052, L, 4, 12), p = g.attributes.position, bend = rnd(0.05, 0.16);
+    for (let k = 0; k < p.count; k++) {
+      const v = p.getY(k) / L + 0.5, x = p.getX(k) * Math.pow(Math.sin(Math.PI * clamp(0.06 + v * 0.94)), 0.7);
+      p.setXYZ(k, x, v * L * (1 - 0.18 * v), bend * v * v + Math.abs(x) * 0.5);
+    }
+    g.computeVertexNormals();
+    const l = add(g, leafMat, 0, 0.09, 0, plant);
+    l.rotation.order = 'YXZ'; l.rotation.set(rnd(0.05, 0.55), i * 2.4, 0);
+  }
+
+  // a lamp, for the evenings
+  const lamp = new T.Group(); lamp.position.set(-0.72, DESK, -0.36); scene.add(lamp);
+  add(new T.CylinderGeometry(0.07, 0.075, 0.016, 40), metal, 0, 0.008, 0, lamp);
+  add(new T.CylinderGeometry(0.007, 0.007, 0.34, 16), metal, 0, 0.18, 0, lamp);
+  const shadeMat = std(isLight ? '#f4e9d2' : '#d7b98a', { side: T.DoubleSide, roughness: 0.8, emissive: '#ffab4a', emissiveIntensity: 0 });
+  add(new T.CylinderGeometry(0.062, 0.098, 0.13, 48, 1, true), shadeMat, 0, 0.37, 0, lamp, false);
+  const lampLight = new T.PointLight('#ffb668', 0, 2.6, 2); lampLight.position.set(-0.72, DESK + 0.35, -0.36); scene.add(lampLight);
+
+  // ── The person, from behind ───────────────────────────────────────────
+  const me = new T.Group(); me.position.set(-0.32, 0, 0.60); me.rotation.y = -0.13; scene.add(me);
+  const body = new T.Group(); me.add(body);
+  const { ellipsoid: el, limb, blend } = sdf;
+  const HAND = [[-0.115, 0.785, -0.42], [0.125, 0.785, -0.42]];
+  const sweater = blend(0.055,
+    el([0, 0.72, 0.03], [0.165, 0.20, 0.115]), el([0, 0.95, 0.02], [0.185, 0.17, 0.115]),
+    limb([-0.13, 1.065, 0.005], [0.13, 1.065, 0.005], 0.066, 0.066),
+    limb([0, 1.08, 0.0], [0, 1.135, -0.008], 0.070, 0.058));
+  const sleeves = blend(0.03,
+    limb([-0.185, 1.045, 0], [-0.245, 0.83, -0.06], 0.062, 0.046), limb([-0.245, 0.83, -0.06], [-0.135, 0.79, -0.335], 0.045, 0.031),
+    limb([0.185, 1.045, 0], [0.245, 0.83, -0.06], 0.062, 0.046), limb([0.245, 0.83, -0.06], [0.145, 0.79, -0.335], 0.045, 0.031));
+  const cloth = blend(0.035, sweater, sleeves);
+  const clothFolds = (x, y, z) => cloth(x, y, z) + 0.007 * (noise3(x * 13 + 5, y * 24, z * 13) - 0.5) + 0.003 * Math.sin(y * 70 + x * 18) * smooth(0.17, 0.24, Math.abs(x));
+  const bodyGeo = bakeSdf(clothFolds, [-0.34, 0.5, -0.40], [0.34, 1.24, 0.19], 0.0095);
+  { // wrap the knit around the body
+    const p = bodyGeo.attributes.position, uv = new Float32Array(p.count * 2);
+    for (let i = 0; i < p.count; i++) { uv[i*2] = p.getX(i) * 62; uv[i*2+1] = p.getY(i) * 62; }
+    bodyGeo.setAttribute('uv', new T.BufferAttribute(uv, 2));
+  }
+  add(bodyGeo, new T.MeshPhysicalMaterial({ color: P.knit, roughness: 0.92, bumpMap: knit, bumpScale: 1.2, sheen: 0.5, sheenRoughness: 0.6, sheenColor: new T.Color('#a9c0ea') }), 0, 0, 0, body);
+
+  const skin = new T.MeshPhysicalMaterial({ color: P.skin, roughness: 0.55, sheen: 0.3, sheenColor: new T.Color('#ff9d7a') });
+  const head = new T.Group(); head.position.set(0, 1.16, -0.01); body.add(head);
+  add(bakeSdf(blend(0.03,
+    limb([0, -0.05, 0.005], [0, 0.07, 0.0], 0.050, 0.050), el([0, 0.155, -0.005], [0.076, 0.105, 0.092]),
+    el([0, 0.09, -0.045], [0.055, 0.055, 0.052]), el([-0.079, 0.125, 0.0], [0.011, 0.030, 0.019]), el([0.079, 0.125, 0.0], [0.011, 0.030, 0.019])),
+    [-0.12, -0.12, -0.13], [0.12, 0.29, 0.13], 0.0075), skin, 0, 0, 0, head);
+  const hairBase = blend(0.025, el([0, 0.180, 0.012], [0.088, 0.096, 0.098]), el([0, 0.115, 0.045], [0.068, 0.070, 0.058]));
+  add(bakeSdf((x, y, z) => {
+    const a = Math.atan2(x, z + 0.02);
+    const strands = 0.011 * (noise3(a * 11 + 40, y * 9 + a * 2, 2) - 0.5) + 0.005 * (noise3(a * 30 + 90, y * 14, 7) - 0.5);
+    return Math.max(hairBase(x, y, z) + strands, 0.052 - y + 0.4 * Math.abs(x) + Math.max(0, -z) * 1.7);
+  }, [-0.12, 0.0, -0.13], [0.12, 0.31, 0.14], 0.005), new T.MeshPhysicalMaterial({ color: P.hair, roughness: 0.5, sheen: 0.6, sheenRoughness: 0.35, sheenColor: new T.Color('#9a7a5c') }), 0, 0, 0, head);
+
+  // headphones
+  const cup = std(isLight ? '#e9e6df' : '#c9c3b6', { roughness: 0.35 });
+  const band = add(new T.TorusGeometry(0.104, 0.008, 14, 48, Math.PI), cup, 0, 0.172, 0.0, head); band.scale.y = 1.12;
+  for (const s of [-1, 1]) {
+    const c = add(new T.CylinderGeometry(0.036, 0.036, 0.026, 40), cup, s * 0.102, 0.137, 0, head); c.rotation.z = Math.PI / 2;
+    const k = add(new T.TorusGeometry(0.028, 0.012, 14, 36), std('#1c212b', { roughness: 0.7 }), s * 0.087, 0.137, 0, head); k.rotation.y = Math.PI / 2;
+  }
+
+  const hands = HAND.map((h, s) => {
+    const g = new T.Group(); g.position.set(...h); me.add(g);
+    add(bakeSdf(blend(0.012, el([0, 0.006, 0.02], [0.036, 0.015, 0.042]), limb([0, 0.006, 0.05], [s ? 0.012 : -0.012, 0.006, 0.09], 0.02, 0.023)), [-0.06, -0.03, -0.04], [0.06, 0.05, 0.13], 0.006), skin, 0, 0, 0, g);
+    const fingers = [-1.5, -0.5, 0.5, 1.5].map(i => {
+      const f = add(new T.CapsuleGeometry(0.0078, 0.046, 6, 12).translate(0, -0.026, 0), skin, i * 0.0175, 0.008, -0.012, g);
+      f.rotation.x = 1.12; return f;
+    });
+    return { g, fingers };
+  });
+
+  const legs = std(isLight ? '#5b6475' : '#232c3d', { roughness: 0.9 });
+  add(bakeSdf(blend(0.04, el([0, 0.54, 0.02], [0.18, 0.10, 0.14]),
+    limb([-0.09, 0.53, 0], [-0.12, 0.54, -0.40], 0.085, 0.062), limb([0.09, 0.53, 0], [0.12, 0.54, -0.40], 0.085, 0.062),
+    limb([-0.12, 0.54, -0.40], [-0.12, 0.08, -0.36], 0.060, 0.042), limb([0.12, 0.54, -0.40], [0.12, 0.08, -0.36], 0.060, 0.042)),
+    [-0.24, 0.02, -0.5], [0.24, 0.68, 0.2], 0.016), legs, 0, 0, 0, me);
+
+  // chair
+  const chairMat = std(P.chair, { roughness: 0.75 });
+  const back = new T.BoxGeometry(0.42, 0.42, 0.022, 20, 16, 1);
+  { const p = back.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), k = Math.pow(Math.abs(y) / 0.21, 4) * 0.05;
+      p.setX(i, x * (1 - k * 2.2)); p.setZ(i, p.getZ(i) - 1.1 * x * x + 0.35 * y * y);
+    } back.computeVertexNormals(); }
+  add(back, chairMat, 0, 0.72, 0.205, me).rotation.x = 0.10;
+  add(rbox(0.055, 0.34, 0.03, 0.012), metal, 0, 0.56, 0.245, me);
+  add(rbox(0.46, 0.06, 0.44, 0.028), chairMat, 0, 0.43, 0.0, me);
+  add(new T.CylinderGeometry(0.025, 0.025, 0.34, 20), metal, 0, 0.24, 0, me);
+  for (let i = 0; i < 5; i++) {
+    const a = i * Math.PI * 2 / 5 + 0.3, g = new T.Group(); g.rotation.y = a; me.add(g);
+    add(rbox(0.28, 0.026, 0.045, 0.01), metal, 0.14, 0.075, 0, g); add(new T.SphereGeometry(0.028, 16, 12), plastic, 0.27, 0.03, 0, g);
+  }
+
+  // ── The cloud: a real volume, baked once and ray-marched ──────────────
+  const C0 = V(-1.28, 1.36, -0.12), C1 = V(0.10, 2.36, 0.62), CS = C1.clone().sub(C0);
+  const CC = V(-0.56, 1.97, 0.22);
+  const PUFFS = [[0,.10,0,.23],[-.25,.06,.02,.20],[.25,.05,-.02,.19],[-.40,-.05,0,.15],[.41,-.05,.01,.15],
+                 [-.21,-.09,.05,.17],[.03,-.10,.03,.19],[.23,-.09,.04,.16],[-.10,.16,-.04,.16],[.13,.15,.05,.16]];
+  const NX = 104, NY = 76, NZ = 56, vol = new Uint8Array(NX * NY * NZ);
+  for (let k = 0, o = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++, o++) {
+    const x = C0.x + CS.x * (i + .5) / NX - CC.x, y = C0.y + CS.y * (j + .5) / NY - CC.y, z = C0.z + CS.z * (k + .5) / NZ - CC.z;
+    let d = 1;
+    for (const p of PUFFS) { const e = Math.hypot(x - p[0], y - p[1], (z - p[2]) * 1.1) - p[3]; const h = clamp(.5 + .5 * (d - e) / .05); d = lerp(d, e, h) - .05 * h * (1 - h); }
+    if (d > 0.12) continue;
+    const n = fbm(x * 9 + 20, y * 9 + 20, z * 9 + 20, 4) - 0.5;
+    vol[o] = 255 * clamp((-d + n * 0.17) / 0.09);
+  }
+  const volTex = new T.Data3DTexture(vol, NX, NY, NZ);
+  volTex.format = T.RedFormat; volTex.minFilter = volTex.magFilter = T.LinearFilter; volTex.unpackAlignment = 1; volTex.needsUpdate = true;
+
+  // finished work, kept in the cloud
+  const slots = [];
+  [[4, .085], [5, -.005], [4, -.095]].forEach(([n, y], r) => {
+    for (let i = 0; i < n; i++) slots.push({ p: V(CC.x + (i - (n - 1) / 2) * 0.155, CC.y + y, CC.z + 0.045 + (r % 2) * 0.03 + rnd(-0.03, 0.03)), lit: rnd(0, 0.5) });
+  });
+  // sink each one just under the surface, so the cloud veils it
+  slots.forEach(s => {
+    const dir = V(0.86, 1.6, 2.72).sub(s.p).normalize(), q = s.p.clone().addScaledVector(dir, 0.4);
+    let depth = 0;
+    for (let i = 0; i < 80 && depth < 0.55; i++) {
+      q.addScaledVector(dir, -0.006);
+      const i3 = [0,1,2].map(a => Math.floor((q.getComponent(a) - C0.getComponent(a)) / CS.getComponent(a) * [NX,NY,NZ][a]));
+      if (i3.every((v, a) => v >= 0 && v < [NX,NY,NZ][a])) depth += vol[i3[0] + NX * (i3[1] + NY * i3[2])] / 255 * 26 * 0.006;
+    }
+    s.p.copy(q);
+  });
+  const TRAIL = [V(-0.36, 1.57, 0.52), V(-0.41, 1.63, 0.46), V(-0.47, 1.70, 0.40)];
+  const cu = {
+    vol:{value:volTex}, c0:{value:C0}, cs:{value:CS}, time:{value:0}, sunDir:{value:V(0,1,0)}, sunCol:{value:V(1,1,1)}, amb:{value:V(1,1,1)},
+    trail:{value:TRAIL.map((p, i) => new T.Vector4(p.x, p.y, p.z, 0.022 + i * 0.010))}, trailA:{value:[0,0,0]},
+    slot:{value:slots.map(s => new T.Vector4(s.p.x, s.p.y, s.p.z, 0))}, gold:{value:GOLD}
+  };
+  const cloud = new T.Mesh(new T.BoxGeometry(CS.x, CS.y, CS.z), new T.ShaderMaterial({
+    uniforms: cu, transparent: true, depthWrite: false, depthTest: false, side: T.BackSide,
+    blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor,
+    vertexShader: 'varying vec3 w; void main(){ vec4 p=modelMatrix*vec4(position,1.); w=p.xyz; gl_Position=projectionMatrix*viewMatrix*p; }',
+    fragmentShader: `
+      precision highp sampler3D;
+      varying vec3 w; uniform sampler3D vol; uniform vec3 c0, cs, sunDir, sunCol, amb, gold; uniform float time, trailA[3];
+      uniform vec4 trail[3], slot[13];
+      float base(vec3 p){
+        vec3 q = p + .010*vec3(sin(p.y*17.+time*.5), sin(p.x*13.+time*.4), sin(p.x*15.-time*.45));
+        q = (q-c0)/cs;
+        if (any(lessThan(q,vec3(0.))) || any(greaterThan(q,vec3(1.)))) return 0.;
+        return texture(vol,q).r;
       }
-    }
-    return { top:SKY[0].top, bot:SKY[0].bot, night:0 };
-  }
-
-  // ── The cloud itself, baked once ─────────────────────────────────────
-  var cloudCv = document.createElement('canvas');
-  cloudCv.width = W; cloudCv.height = H;
-  function field(x,y){
-    var f = 0;
-    for (var i=0;i<PUFFS.length;i++){
-      var d = PUFFS[i], dx = x-d.x, dy = y-d.y, d2 = dx*dx + dy*dy;
-      var q = (d.r*d.r) / (d2 < 0.5 ? 0.5 : d2);
-      f += q*q*q;
-    }
-    return f;
-  }
-
-  (function bakeCloud(){
-    var c = cloudCv.getContext('2d');
-    c.imageSmoothingEnabled = false;
-    // coverage over a 4x4 subgrid, so the contour steps softly instead of jagging
-    function cover(x,y){
-      var n = 0;
-      for (var sy=0; sy<4; sy++) for (var sx=0; sx<4; sx++)
-        if (field(x + (sx+0.5)/4, y + (sy+0.5)/4) >= 1) n++;
-      return n/16;
-    }
-    for (var y=CLOUD.y; y<CLOUD.y+CLOUD.h; y++){
-      for (var x=CLOUD.x; x<CLOUD.x+CLOUD.w; x++){
-        var a = cover(x,y);
-        if (a < 0.06) continue;
-        var col = P.cloud;
-        if (field(x+0.5, y-1.5) < 1)      col = P.cloudTop;
-        else if (field(x+0.5, y+2.5) < 1) col = P.cloudEdge;
-        c.globalAlpha = a; c.fillStyle = col; c.fillRect(x,y,1,1);
+      float dens(vec3 p){
+        float d = base(p);
+        for (int i=0;i<3;i++){ vec3 o = trail[i].xyz + vec3(0., .008*sin(time*1.1+float(i)), 0.);
+          d = max(d, trailA[i]*smoothstep(trail[i].w, trail[i].w*.55, length(p-o))); }
+        return d;
       }
-    }
-    c.globalAlpha = 1;
-  })();
+      void main(){
+        vec3 ro = cameraPosition, rd = normalize(w-ro);
+        vec3 a=(c0-ro)/rd, b=(c0+cs-ro)/rd, mn=min(a,b), mx=max(a,b);
+        float t0=max(max(mn.x,mn.y),mn.z), t1=min(min(mx.x,mx.y),mx.z);
+        if (t1<=max(t0,0.)) discard;
+        const float N=44.; float dt=(t1-t0)/N;
+        float t=t0+dt*fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+        float T=1.; vec3 L=vec3(0.);
+        float mu=dot(rd,sunDir), ph=.75+.6*pow(max(mu,0.),4.);
+        for (float i=0.;i<N;i++){
+          vec3 p=ro+rd*t; float d=dens(p);
+          if (d>.01){
+            float s=0.; for (int k=1;k<=4;k++) s+=base(p+sunDir*float(k)*.042);
+            float up=0.; for (int k=1;k<=2;k++) up+=base(p+vec3(0.,.07*float(k),0.));
+            vec3 c=sunCol*(exp(-s*.95)+.22*exp(-s*.25))*ph + amb*(.42+.58*exp(-up*.9));
+            for (int k=0;k<13;k++){ vec3 e=p-slot[k].xyz; c+=gold*slot[k].w*.010/(dot(e,e)+.0035); }
+            float al=1.-exp(-d*dt*26.);
+            L+=T*al*c; T*=1.-al; if (T<.02) break;
+          }
+          t+=dt;
+        }
+        gl_FragColor=vec4(L,1.-T);
+      }`
+  }));
+  cloud.position.copy(C0).addScaledVector(CS, 0.5); cloud.renderOrder = 5; scene.add(cloud);
 
-  // ── Room ─────────────────────────────────────────────────────────────
-  function drawRoom(sky){
-    for (var y=0;y<FLOOR;y++) px(0,y,W,1, mix(P.wallHi,P.wallLo, y/FLOOR));
-    px(0,FLOOR,W,H-FLOOR,P.floor);
-    px(0,FLOOR-2,W,2,P.skirt);
-
-    // window onto the day
-    px(WIN.x-3, WIN.y-3, WIN.w+6, WIN.h+6, P.monEdge);
-    for (var y=0;y<WIN.h;y++) px(WIN.x, WIN.y+y, WIN.w, 1, mix(sky.top, sky.bot, y/WIN.h));
-    if (sky.night > 0.25){
-      var sr = 9973;
-      for (var i=0;i<14;i++){
-        sr = (sr*1103515245+12345) & 0x7fffffff;
-        var sx = WIN.x + (sr % WIN.w), sy = WIN.y + ((sr>>8) % (WIN.h-18));
-        ctx.globalAlpha = (sky.night-0.25)*1.2*(0.4+0.6*Math.abs(Math.sin(i+now*0.7)));
-        px(sx, sy, 1, 1, '#dce8fa');
-      }
-      ctx.globalAlpha = 1;
-    }
-    px(WIN.x+(WIN.w>>1)-1, WIN.y, 2, WIN.h, P.monEdge);
-    px(WIN.x, WIN.y+(WIN.h>>1)-1, WIN.w, 2, P.monEdge);
-
-    ctx.drawImage(cloudCv, 0, 0);
-
-    // desk
-    px(DESK.x, DESK.y, DESK.w, DESK.h, P.deskTop);
-    px(DESK.x, DESK.y+DESK.h, DESK.w, 1, P.monEdge);
-    px(DESK.x+10, DESK.y+DESK.h, 5, FLOOR-DESK.y-DESK.h, P.deskLeg);
-    px(DESK.x+DESK.w-15, DESK.y+DESK.h, 5, FLOOR-DESK.y-DESK.h, P.deskLeg);
+  // each memory is a small card
+  const cardGeo = rbox(0.105, 0.066, 0.006, 0.003);
+  slots.forEach(s => {
+    s.mat = std(isLight ? '#5f7596' : '#50709c', { emissive: GOLD, emissiveIntensity: 0, roughness: 0.4, transparent: true });
+    s.mesh = add(cardGeo, s.mat, s.p.x, s.p.y, s.p.z, scene, false);
+    s.mesh.renderOrder = 5.5;   // after the cloud, part-transparent: veiled by it, and fading as it forgets
+    s.mesh.rotation.set(rnd(-.1,.1), rnd(-.15,.25), rnd(-.07,.07));
+  });
+  const flying = [];
+  const flyMat = new T.MeshStandardMaterial({ color: '#ffdf9a', emissive: GOLD, emissiveIntensity: 1.6, roughness: 0.4, transparent: true });
+  const paneWorld = i => mon.localToWorld(V(((i % 2) - 0.5) * MW * 0.49, MY + (0.5 - (i >> 1)) * MH * 0.48, 0.05));
+  mon.updateMatrixWorld(true);
+  function send(slot, pane, back) {
+    const m = add(cardGeo, flyMat, 0, 0, 0, scene, false); m.renderOrder = 6; m.visible = false;
+    const from = back ? slot.p.clone() : paneWorld(pane), to = back ? paneWorld(pane) : slot.p.clone();
+    const mid = from.clone().lerp(to, 0.5); mid.y += 0.16; mid.z += 0.55;
+    flying.push({ m, t: 0, slot, pane, back, curve: new T.QuadraticBezierCurve3(from, mid, to) });
   }
 
-  function drawMemories(){
-    for (var i=0;i<slots.length;i++){
-      var s = slots[i];
-      px(s.x, s.y, s.w, s.h, P.boxDim);
-      px(s.x, s.y, s.w, 1, P.boxEdge);
-      var a = clamp(s.lit,0,1);
-      if (a > 0.02){
-        ctx.globalAlpha = a;
-        px(s.x+1, s.y+2, s.w-2, 2, P.accent);
-        px(s.x+1, s.y+2, s.w-3, 1, P.hot);
-        ctx.globalAlpha = a*0.5; ctx.fillStyle = P.glow;
-        ctx.fillRect(s.x-2, s.y-2, s.w+4, s.h+4);
-        ctx.globalAlpha = 1;
-      }
-    }
-  }
+  let recallT = 9, thought = 0, blink = 0;
+  const cA = new T.Color(), look = V(0.0, 1.44, 0);
 
-  // ── The thought: head to cloud, and brighter when something is recalled
-  var TRAIL = [ {x:78, y:101, r:2}, {x:73, y:93, r:3}, {x:67, y:84, r:4} ];
-  var thoughtFlash = 0;
-  function blob(cx, cy, r, col){
-    for (var y=-r; y<=r; y++){
-      var dx = Math.floor(Math.sqrt(r*r - y*y));
-      px(cx-dx, cy+y, dx*2+1, 1, col);
-    }
-  }
-  function drawThought(t){
-    for (var i=0;i<TRAIL.length;i++){
-      var b = TRAIL[i];
-      var ph = (((t*0.4 - i*0.16) % 1) + 1) % 1;
-      var pulse = Math.pow(Math.max(0, Math.sin(ph*Math.PI)), 2.2);
-      ctx.globalAlpha = clamp(0.12 + 0.58*pulse + thoughtFlash*0.35, 0, 1);
-      blob(b.x, b.y + Math.round(Math.sin(t*1.1 + i)), b.r, thoughtFlash > 0.3 ? P.hot : P.cloudTop);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  // ── The person ───────────────────────────────────────────────────────
-  // ── The person: seated, rim-lit, typing all day ──────────────────────
-  function limb(x1,y1,x2,y2,w,col){
-    var n = Math.max(Math.abs(x2-x1), Math.abs(y2-y1), 1);
-    for (var s=0;s<=n;s++) px(lerp(x1,x2,s/n), lerp(y1,y2,s/n), w, w, col);
-  }
-
-  function drawPerson(t, busy){
-    var bob  = Math.sin(t*0.9)*0.8;
-    var hx   = 78;
-    var ty   = 124 + bob;                       // shoulder line
-    var hy   = 105 + bob;                       // top of the head
-
-    // chair: back and lumbar, behind the torso
-    px(hx-14, 117,  7, 41, P.bodyDark);
-    px(hx-12, 128,  4, 22, P.body);
-    // chair: seat, gas column, star base, castors
-    px(hx-13, 155, 31,  4, P.bodyDark);
-    px(hx+1,  159,  4, 13, P.bodyDark);
-    px(hx-10, 172, 26,  2, P.bodyDark);
-    px(hx-11, 174,  4,  4, P.bodyDark);
-    px(hx+13, 174,  4,  4, P.bodyDark);
-
-    // far leg, then near leg: thighs under the desk, feet on the floor
-    px(hx-13, 153, 26,  6, P.bodyDark);
-    px(hx+6,  158,  6, 16, P.bodyDark);
-    px(hx+4,  174, 12,  4, P.bodyDark);
-    px(hx-12, 151, 32,  7, P.body);
-    px(hx+13, 158,  8, 16, P.body);
-    px(hx+11, 174, 14,  4, P.body);
-    // contours, so the leg doesn't read as one slab
-    px(hx-12, 151, 32,  1, P.rimSoft);          // top of the thigh
-    px(hx+13, 157,  8,  1, P.rimSoft);          // knee
-    px(hx+20, 159,  1, 15, P.rim);              // shin, facing the screen
-    px(hx+11, 174, 14,  1, P.rimSoft);          // top of the foot
-    px(hx+24, 175,  1,  3, P.rim);
-
-    // torso, neck, head
-    px(hx-6, ty+6, 20, 26, P.body);
-    px(hx-4, ty,   19, 10, P.body);
-    px(hx+4, ty-7,  6,  8, P.body);
-    px(hx+1, hy+3, 15, 10, P.body);
-    px(hx+2, hy,   13, 13, P.body);
-    px(hx+1, hy-2, 14,  5, P.bodyDark);
-    px(hx,   hy+2,  4,  8, P.bodyDark);
-    // screenlight down the face and the front of the shoulder
-    px(hx+15, hy+1,  1, 11, P.rim);
-    px(hx+14, ty+1,  1, 10, P.rim);
-
-    // the arm: elbow tucked in, hand working the keyboard
-    var typ   = busy ? 19 : 10;
-    var hxp   = 106 + Math.sin(t*0.37)*7;                 // drifts along the keys
-    var lift  = Math.sin(t*0.5) > 0.86 ? 3 : 0;           // occasional pause
-    var tapA  = !lift && Math.sin(t*typ)      > 0.15;
-    var tapB  = !lift && Math.sin(t*typ*0.73) > 0.35;
-    var hyp   = 136 - lift + ((tapA||tapB) ? 1 : 0);
-
-    limb(hx+12, ty+4,  hx+10, ty+15, 5, P.body);          // upper arm
-    limb(hx+10, ty+15, hxp,   hyp+1, 4, P.body);          // forearm
-    px(hxp,   hyp,   7, 4, P.body);                       // hand
-    px(hxp+2, hyp-1, 4, 1, P.rim);                        // light across the knuckles
-    px(hxp+1, hyp+4, 2, 2, tapA ? P.rim : P.body);        // fingers on the keys
-    px(hxp+4, hyp+4, 2, 2, tapB ? P.rim : P.body);
-  }
-
-  function drawMug(t){
-    px(MUG.x, MUG.y, 7, 7, P.mug);
-    px(MUG.x+7, MUG.y+2, 2, 3, P.mug);
-    px(MUG.x, MUG.y, 7, 1, P.mugRim);
-    px(MUG.x+6, MUG.y+1, 1, 6, P.mugRim);
-    for (var i=0;i<3;i++){
-      var ph = t*1.3 + i*1.7, rise = (ph % 3)/3;
-      ctx.globalAlpha = (1-rise)*0.35;
-      px(MUG.x+2+Math.round(Math.sin(ph*2)*2), MUG.y-2-rise*12, 1, 2, P.steam);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawGlow(night){
-    ctx.fillStyle = P.glow;
-    var layers = 8;
-    for (var g=layers-1; g>=0; g--){
-      ctx.globalAlpha = (0.20 + night*0.30) * (1 - g/layers);
-      ctx.fillRect(SCR.x-4-g*5, SCR.y-3-g*4, SCR.w+8+g*10, SCR.h+6+g*8);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  // ── Monitor + agent panes ────────────────────────────────────────────
-  function drawMonitor(t){
-    px(MON.x, MON.y, MON.w, MON.h, P.mon);
-    px(MON.x, MON.y, MON.w, 1, P.monEdge);
-    px(MON.x+(MON.w>>1)-5, MON.y+MON.h, 10, 6, P.mon);   // stand
-    px(MON.x+(MON.w>>1)-14, MON.y+MON.h+6, 28, 2, P.monEdge);
-    px(SCR.x, SCR.y, SCR.w, SCR.h, P.screen);
-
-    for (var i=0;i<PANE.length;i++){
-      var p = PANE[i];
-      px(p.x, p.y, p.w, p.h, P.pane);
-      px(p.x, p.y, p.w, 3, P.paneEdge);
-      // title bar dot: gold while running, hot on the frame it lands
-      ctx.globalAlpha = p.state==='run' ? 0.55+0.45*Math.abs(Math.sin(t*4+p.seed)) : 1;
-      px(p.x+2, p.y+1, 2, 1, p.recalled ? P.hot : P.accent);
-      ctx.globalAlpha = 1;
-
-      for (var l=0;l<p.lines.length;l++){
-        var ln = p.lines[l];
-        ctx.globalAlpha = ln.a;
-        px(p.x+2+ln.ind, p.y+5+l*3, ln.w, 1, ln.hot ? P.accent : P.dim);
-        ctx.globalAlpha = 1;
-      }
-
-      // progress along the bottom of the pane
-      var prog = clamp(p.t/p.dur,0,1);
-      px(p.x+2, p.y+p.h-3, p.w-4, 1, P.paneEdge);
-      px(p.x+2, p.y+p.h-3, Math.round((p.w-4)*prog), 1, P.accent);
-
-      if (p.flash > 0){
-        ctx.globalAlpha = p.flash*0.9;
-        ctx.fillStyle = P.hot; ctx.fillRect(p.x, p.y, p.w, p.h);
-        ctx.globalAlpha = 1;
-        px(p.x+p.w-9, p.y+p.h-8, 2, 2, P.hot);      // tick
-        px(p.x+p.w-7, p.y+p.h-6, 2, 2, P.hot);
-        px(p.x+p.w-5, p.y+p.h-10, 2, 2, P.hot);
-      }
-    }
-
-  }
-
-  // ── Loop ─────────────────────────────────────────────────────────────
-  var now = 0, last = 0, busy = 0;
-  function step(ts){
-    now = ts/1000;
-    var dt = last ? Math.min(0.05, now-last) : 0.016; last = now;
-    var sky = skyAt((now % DAY)/DAY);
-
+  return (t, dt) => {
     // agents tick over
-    busy = Math.max(0, busy-dt);
-    for (var i=0;i<PANE.length;i++){
-      var p = PANE[i];
-      if (p.state==='run'){
-        p.t += dt;
-        if (Math.random() < dt*7){
-          p.lines.push({ w: 6+Math.random()*34|0, ind: Math.random()*8|0, a: 0.75, hot: Math.random()<0.18 });
-          if (p.lines.length > 6) p.lines.shift();
-          for (var l=0;l<p.lines.length;l++) p.lines[l].a = 0.3 + 0.5*(l/Math.max(1,p.lines.length-1));
-        }
-        if (p.t >= p.dur){ p.state='done'; p.flash=1; }
+    panes.forEach((p, i) => {
+      if (!p.done) {
+        p.t += dt; p.next -= dt;
+        if (p.next <= 0) { p.next = rnd(0.08, 0.32); p.lines.push(newLine()); if (p.lines.length > 9) p.lines.shift(); }
+        if (p.t >= p.dur) { p.done = true; p.flash = 1; }
       } else {
-        p.flash -= dt*1.6;
-        if (p.flash <= 0.55 && !p.sent){
+        p.flash -= dt * 1.3;
+        if (p.flash < 0.55 && !p.sent) {
           p.sent = true;
-          var free = slots[(Math.random()*slots.length)|0];
-          cards.push({ x:p.x+p.w/2, y:p.y+p.h/2, sx:p.x+p.w/2, sy:p.y+p.h/2,
-                       tx:free.x+free.w/2, ty:free.y+free.h/2, t:0, slot:free, back:false });
+          const dim = slots.slice().sort((a, b) => a.lit - b.lit);
+          send(dim[(rng() * 6) | 0], i, false);
         }
-        if (p.flash <= 0){ p.sent=false; newTask(p,false); busy = 0.5; }
+        if (p.flash <= 0) restart(p, false);
       }
-    }
+    });
+    blink -= dt; if (blink <= 0) { blink = 1/15; drawScreen(t); }
 
     // something months old, needed again
     recallT -= dt;
-    if (recallT <= 0){
-      recallT = rnd(20,34);
-      thoughtFlash = 1;
-      var s = slots[(Math.random()*slots.length)|0];
-      var tgt = PANE[(Math.random()*PANE.length)|0];
-      cards.push({ x:s.x+s.w/2, y:s.y+s.h/2, sx:s.x+s.w/2, sy:s.y+s.h/2,
-                   tx:tgt.x+tgt.w/2, ty:tgt.y+tgt.h/2, t:0, slot:s, back:true, pane:tgt });
+    if (recallT <= 0) { recallT = rnd(18, 28); thought = 1; send(slots[(rng() * slots.length) | 0], (rng() * 4) | 0, true); }
+    thought = Math.max(0, thought - dt * 0.4);
+
+    for (let i = flying.length - 1; i >= 0; i--) {
+      const f = flying[i]; f.t += dt / 1.9;
+      if (f.t >= 1) {
+        if (f.back) { f.slot.lit = 0.3; restart(panes[f.pane], true); } else f.slot.lit = 1;
+        scene.remove(f.m); flying.splice(i, 1); continue;
+      }
+      const e = easeInOut(f.t);
+      f.m.visible = true; f.curve.getPoint(e, f.m.position);
+      f.m.rotation.set(Math.sin(e * Math.PI) * 0.5, e * Math.PI * 2, Math.sin(e * Math.PI) * 0.3);
+      f.m.scale.setScalar(0.55 + 0.45 * Math.sin(Math.PI * clamp(f.t * 0.9 + 0.1)) + 0.45 * smooth(0.5, 1, f.t));
     }
 
     // the cloud forgets at its own pace
-    for (i=0;i<slots.length;i++) slots[i].lit = Math.max(0, slots[i].lit - dt*0.055);
-    thoughtFlash = Math.max(0, thoughtFlash - dt*0.55);
+    slots.forEach((s, i) => {
+      s.lit = Math.max(0, s.lit - dt * 0.05);
+      s.mat.emissiveIntensity = s.lit * 1.7;
+      s.mat.opacity = 0.26 + 0.64 * s.lit;
+      cu.slot.value[i].w = s.lit * s.lit;
+    });
 
-    ctx.clearRect(0,0,W,H);
-    drawRoom(sky);
-    if (sky.night > 0){
-      ctx.globalAlpha = sky.night * (isLight ? 0.46 : 0.34);
-      ctx.fillStyle = '#060e18'; ctx.fillRect(0,0,W,FLOOR+(H-FLOOR));
-      ctx.globalAlpha = 1;
-    }
-    drawMemories();
-    drawThought(now);
-    drawGlow(sky.night);
-    drawMonitor(now);
-    drawPerson(now, busy>0);
-    px(DESK.x, DESK.y, DESK.w, DESK.h, P.deskTop);
-    px(DESK.x, DESK.y+DESK.h, DESK.w, 1, P.monEdge);
-    drawMug(now);
-    px(KEY.x, KEY.y, KEY.w, KEY.h, P.deskLeg);
-    px(KEY.x, KEY.y, KEY.w, 1, P.monEdge);
+    // the day goes by
+    const f = ((t / DAY) + 0.14) % 1;
+    skyAt(f);
+    skyMat.uniforms.night.value = sky.night; skyMat.uniforms.time.value = t;
+    const arc = f < 0.76 ? f / 0.76 : 1 - smooth(0.80, 0.98, f);   // swings back overnight, so dawn doesn't jump
+    sun.position.set(lerp(3.6, 0.7, arc), 1.5 + 2.3 * Math.sin(Math.PI * lerp(0.12, 0.90, arc)), -3.6);
+    sun.color.copy(sky.sun); sun.intensity = P.sun * sky.i;
+    const day = 1 - sky.night;
+    hemi.color.copy(sky.top).lerp(cA.set('#ffffff'), 0.55); hemi.intensity = P.hemi * (0.30 + 0.70 * day);
+    fill.intensity = (isLight ? 0.8 : 0.75) * (0.26 + 0.74 * day);
+    scene.environmentIntensity = P.env * (0.35 + 0.65 * day);
+    glow.intensity = 1.4 + 2.4 * sky.night;
+    const on = smooth(0.25, 0.75, sky.night);
+    lampLight.intensity = on * 1.5; shadeMat.emissiveIntensity = on * 1.5;
 
-    // work in flight
-    for (i=cards.length-1;i>=0;i--){
-      var c = cards[i];
-      c.t += dt/1.2;
-      if (c.t >= 1){
-        if (c.back){ c.slot.lit = Math.max(c.slot.lit, 0.25); newTask(c.pane, true); busy = 0.5; }
-        else { c.slot.lit = 1; }
-        cards.splice(i,1); continue;
-      }
-      var e = eout(c.t);
-      var cx = lerp(c.sx, c.tx, e), cy = lerp(c.sy, c.ty, e) - Math.sin(c.t*Math.PI)*26;
-      ctx.globalAlpha = 0.35 + 0.65*Math.sin(c.t*Math.PI);
-      px(cx-2, cy-2, 5, 4, c.back ? P.hot : P.accent);
-      ctx.globalAlpha = 1;
-    }
+    cu.time.value = t;
+    cu.sunDir.value.copy(sun.position).sub(sun.target.position).normalize().lerp(V(0.3, 0.8, 0.5), 0.6).normalize();
+    cA.copy(sky.sun).multiplyScalar((isLight ? 1.05 : 0.85) * (0.22 + 0.78 * sky.i));
+    cu.sunCol.value.set(cA.r * P.cloud[0], cA.g * P.cloud[1], cA.b * P.cloud[2]);
+    const a = (isLight ? 0.46 : 0.34) * (0.35 + 0.65 * day);
+    cu.amb.value.set(a * P.cloud[0], a * P.cloud[1], a * P.cloud[2] * 1.06);
+    for (let i = 0; i < 3; i++) cu.trailA.value[i] = clamp(0.35 + 0.5 * Math.pow(Math.max(0, Math.sin(t * 1.25 - i * 0.7)), 2) + thought * 0.6);
 
-    requestAnimationFrame(step);
-  }
-  requestAnimationFrame(step);
-})();
+    // breathing, typing, the odd glance at the screen
+    const br = Math.sin(t * 1.5);
+    body.scale.set(1, 1 + 0.0035 * br, 1 + 0.010 * br);
+    head.rotation.set(-0.04 + 0.035 * Math.sin(t * 0.43) - thought * 0.12, -0.12 + 0.13 * Math.sin(t * 0.31) + thought * 0.14, 0.02 * Math.sin(t * 0.5));
+    const pause = smooth(0.80, 0.90, Math.sin(t * 0.5));
+    hands.forEach((h, s) => {
+      h.g.position.x = HAND[s][0] + 0.012 * Math.sin(t * 0.7 + s * 2);
+      h.g.position.y = HAND[s][1] + 0.004 + 0.008 * pause;
+      h.fingers.forEach((q, i) => { q.rotation.x = 1.12 - (1 - pause) * 0.32 * Math.pow(Math.max(0, Math.sin(t * (7 + i * 1.3) + i * 1.9 + s * 2.6)), 3); });
+    });
+
+    steam.forEach((s, i) => {
+      const u = (t * 0.22 + i / 6) % 1;
+      s.position.set(Math.sin(u * 5 + i * 2) * 0.014, 0.09 + u * 0.17, 0); s.scale.setScalar(0.035 + u * 0.075);
+      s.material.opacity = 0.20 * Math.sin(Math.PI * u);
+    });
+
+    // slow drift
+    camera.position.set(0.86 + 0.13 * Math.sin(t * 0.11), 1.60 + 0.035 * Math.sin(t * 0.17), 2.72 + 0.06 * Math.sin(t * 0.09));
+    camera.lookAt(look);
+  };
+});
 </script>
 </body>
 </html>

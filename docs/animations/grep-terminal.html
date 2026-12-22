@@ -1,312 +1,204 @@
 <!DOCTYPE html>
-<html lang="en" style="height:100%">
+<html lang="en">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
-body { display:flex; align-items:center; justify-content:center; height:100%; overflow:hidden; }
-canvas { display:block; width:100%; border-radius:8px; }
+html, body { height:100%; overflow:hidden; }
+body { background:#141b28 center/cover no-repeat; }
+canvas { display:block; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
 <script>
-(function(){
-  var theme = new URLSearchParams(window.location.search).get('theme') || 'dark';
-  var isLight = theme === 'light';
-  document.body.style.background = isLight ? '#f4f4f8' : '#264a73';
+  document.body.style.backgroundImage = 'url(stills/grep-terminal-' +
+    (new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark') + '.jpg)';
+</script>
+<script type="module">
+import { T, isLight, clamp, lerp, smooth, easeInOut, createStage } from './lib/stage.js';
+import { std, rbox, lathe, adder, wood, grain, puff, liveCanvas, keyLight } from './lib/kit.js';
 
-  var C = document.getElementById('c'), ctx = C.getContext('2d');
-  C.width = 680; C.height = 420;
-  var W = C.width, H = C.height;
+// Power on, idle, type, hold, grep, power off, rest. The room stays; only the screen sleeps.
+const REST0 = 0.7, ON = 1.1, IDLE = 0.8, TYPE = 2.1, HOLD = 0.6, GREP = 5.2, OFF = 0.85, REST1 = 0.75;
+const P1 = REST0, P2 = P1 + ON, P3 = P2 + IDLE, P4 = P3 + TYPE, P5 = P4 + HOLD, P6 = P5 + GREP, P7 = P6 + OFF, LOOP = P7 + REST1;
+const CMD = 'grep needle';
 
-  // Monitor layout
-  var BW=460, BH=295, BX=(W-BW)/2, BY=Math.round((H-BH)/2)-15;
-  var SP=22, SX=BX+SP, SY=BY+SP, SW=BW-SP*2, SH=BH-SP*2;
+const P = isLight
+  ? { wall:'#8398b8', desk:'#b98f62', shell:'#c4b594', cap:'#d8cdb4', cap2:'#9c9482', key:1.9, hemi:0.42, env:0.24, exp:0.80, mug:'#41577f' }
+  : { wall:'#24405f', desk:'#6d4a33', shell:'#b3a88f', cap:'#cfc6b1', cap2:'#8d8676', key:1.0, hemi:0.24, env:0.14, exp:1.1, mug:'#d9d3c4' };
 
-  // Timing (seconds)
-  var TFI=0.7,  // fade in monitor
-      TPO=1.1,  // power on screen
-      TID=0.7,  // idle — prompt + blinking cursor
-      TTY=1.9,  // type "grep needle"
-      THO=0.6,  // hold — full command, cursor blinks
-      TGR=3.2,  // grep output — haystack stream with needle highlighted
-      TPF=0.85, // power off
-      TFO=0.55; // fade out monitor
-  var P1=TFI, P2=P1+TPO, P3=P2+TID, P4=P3+TTY, P5=P4+THO, P6=P5+TGR, P7=P6+TPF;
-  var TOTAL = P7+TFO;
+createStage({ fov: 33, exposure: P.exp, env: P.env,
+  bloom: { strength: isLight ? 0.28 : 0.42, radius: 0.6, threshold: isLight ? 1.2 : 1.0 },
+  dof: { focus: 1.22, aperture: 0.0035, maxblur: 0.006 }
+}, ({ scene, camera }) => {
+  const add = adder(scene);
+  add(new T.PlaneGeometry(6, 4), std(P.wall, { roughness: 0.95, bumpMap: grain([5, 3]), bumpScale: 0.5 }), 0, 1, -0.75);
+  add(rbox(3.2, 0.05, 1.5, 0.012), std('#ffffff', { map: wood(P.desk, 1, [1, 1]), roughness: 0.4 }), 0, -0.025, 0);
 
-  var PROMPT = '$ ';
-  var CMD    = 'grep needle';
+  // ── The monitor ───────────────────────────────────────────────────────
+  const mon = new T.Group(); mon.position.y = 0.045; mon.rotation.x = -0.05; scene.add(mon);
+  const shellMat = std(P.shell, { roughness: 0.62, bumpMap: grain([6, 6], 3), bumpScale: 0.25 });
+  const rr = (S, w, h, r) => { const s = new S(), x = -w/2, y = -h/2;
+    s.moveTo(x+r,y); s.lineTo(x+w-r,y); s.quadraticCurveTo(x+w,y,x+w,y+r); s.lineTo(x+w,y+h-r); s.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+    s.lineTo(x+r,y+h); s.quadraticCurveTo(x,y+h,x,y+h-r); s.lineTo(x,y+r); s.quadraticCurveTo(x,y,x+r,y); return s; };
+  const CY = 0.235, SY = 0.018, SWI = 0.382, SHI = 0.288;
+  const bezel = rr(T.Shape, 0.49, 0.42, 0.028), hole = rr(T.Path, SWI, SHI, 0.03);
+  bezel.holes.push(new T.Path(hole.getPoints(8).map(p => new T.Vector2(p.x, p.y + SY))));
+  add(new T.ExtrudeGeometry(bezel, { depth: 0.035, bevelThickness: 0.009, bevelSize: 0.009, bevelSegments: 5, curveSegments: 10 }), shellMat, 0, CY, -0.045, mon);
+  // cabinet tapering to the back of the tube
+  const cab = new T.ExtrudeGeometry(rr(T.Shape, 0.49, 0.42, 0.03), { depth: 0.36, steps: 14, bevelEnabled: false, curveSegments: 8 });
+  { const p = cab.attributes.position;
+    for (let i = 0; i < p.count; i++) { const k = 1 - p.getZ(i) / 0.36, s = 1 - 0.36 * smooth(0.22, 1, k); p.setXY(i, p.getX(i) * s, p.getY(i) * s + 0.02 * smooth(0.3, 1, k)); }
+    cab.computeVertexNormals(); }
+  add(cab, shellMat, 0, CY, -0.405, mon);
+  add(rbox(0.40, 0.31, 0.02, 0.02), std('#0b0d10', { roughness: 0.9 }), 0, CY + SY, -0.052, mon);
+  add(new T.CylinderGeometry(0.10, 0.13, 0.03, 48), shellMat, 0, 0.012, -0.16, mon);
+  add(rbox(0.30, 0.022, 0.26, 0.01), shellMat, 0, -0.032, -0.16, mon);
+  // brightness, contrast, power
+  const dark = std('#2b2a27', { roughness: 0.5 });
+  for (const x of [0.10, 0.135]) { const k = add(new T.CylinderGeometry(0.011, 0.012, 0.012, 28), dark, x, CY - 0.168, 0.003, mon); k.rotation.x = Math.PI / 2; }
+  add(rbox(0.024, 0.014, 0.01, 0.003), dark, 0.185, CY - 0.168, 0.001, mon);
+  const led = new T.MeshBasicMaterial({ color: '#241a08' });
+  add(new T.SphereGeometry(0.0038, 14, 10), led, 0.212, CY - 0.168, 0.001, mon, false);
 
-  var t=0, lastTs=null;
+  // ── The screen: curved phosphor behind curved glass ───────────────────
+  const bulge = (w, h, d) => { const g = new T.PlaneGeometry(w, h, 40, 30), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) { const a = p.getX(i) / w * 2, b = p.getY(i) / h * 2; p.setZ(i, d * (1 - 0.5 * a * a - 0.5 * b * b)); }
+    g.computeVertexNormals(); return g; };
+  const scr = liveCanvas(1024, 768);
+  const su = { map:{value:scr.tex}, pw:{value:0}, time:{value:0} };
+  add(bulge(0.394, 0.30, 0.021), new T.ShaderMaterial({ uniforms: su,
+    vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: `
+      varying vec2 u; uniform sampler2D map; uniform float pw, time;
+      void main(){
+        float d = abs(u.y-.5), band = smoothstep(pw*.5+.002, pw*.5-.002, d) * step(.001, pw);
+        vec3 c = texture2D(map,u).rgb*2.1;
+        // the beam's colour fringe, scan lines and a slow refresh roll
+        c.r = texture2D(map,u+vec2(.0009,0.)).r*2.1; c.b = texture2D(map,u-vec2(.0009,0.)).b*2.1;
+        c += vec3(.010,.022,.036);
+        float fine = 1.-smoothstep(.22,.45,fwidth(u.y*150.));   // no scan lines when too small to resolve
+        c *= mix(.88, .76+.24*sin(u.y*150.*6.2832), fine);
+        c *= .96+.05*sin(u.y*5.-time*2.6);
+        float squeeze = 1.-pw;
+        c += vec3(1.,.78,.36)*squeeze*.55;
+        c *= band;
+        float w = mix(1., smoothstep(.52,.30,abs(u.x-.5)), step(pw,.02));
+        c += vec3(2.6,2.0,.95)*exp(-pow((d-pw*.5)*170.,2.))*sin(3.14159*clamp(pw,0.,1.))*1.5*w*step(pw,.999);
+        c += vec3(3.,2.4,1.2)*exp(-pow(d*210.,2.))*smoothstep(.12,.02,pw)*step(.0005,pw)*w;
+        vec2 v = u*2.-1.; c *= 1.-.42*pow(max(abs(v.x),abs(v.y)),4.);
+        gl_FragColor = vec4(c + vec3(.0035,.0042,.0045), 1.);
+      }` }), 0, CY + SY, -0.034, mon, false);
+  const glass = new T.MeshPhysicalMaterial({ color: '#000', roughness: 0.07, transparent: true, opacity: 0.10, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: isLight ? 0.5 : 0.7, depthWrite: false });
+  add(bulge(0.394, 0.30, 0.021), glass, 0, CY + SY, -0.0325, mon, false);
 
-  // Offscreen canvas for monitor — lets us composite the whole thing at one alpha
-  var offC = document.createElement('canvas');
-  offC.width = W; offC.height = H;
-  var offCtx = offC.getContext('2d');
+  T.RectAreaLightUniformsLib.init();
+  const glow = new T.RectAreaLight('#ffc765', 0, 0.36, 0.27); glow.position.set(0, CY + SY, 0.014); glow.rotation.y = Math.PI; mon.add(glow);
 
-  function ease(x){ return x<0.5?2*x*x:1-Math.pow(-2*x+2,2)/2; }
-
-  function rr(c, x,y,w,h,r){
-    c.beginPath();
-    c.moveTo(x+r,y); c.lineTo(x+w-r,y); c.arcTo(x+w,y,x+w,y+r,r);
-    c.lineTo(x+w,y+h-r); c.arcTo(x+w,y+h,x+w-r,y+h,r);
-    c.lineTo(x+r,y+h); c.arcTo(x,y+h,x,y+h-r,r);
-    c.lineTo(x,y+r); c.arcTo(x,y,x+r,y,r);
-    c.closePath();
-  }
-
-  function drawMonitor(a){
-    if(a<=0) return;
-
-    // Draw everything onto offscreen canvas at full opacity
-    var c = offCtx;
-    c.clearRect(0,0,W,H);
-
-    // Stand neck + base
-    var nw=88, nx=(W-nw)/2, ny=BY+BH;
-    var bw=148, bx=(W-bw)/2;
-    c.fillStyle='#3a3a3a';
-    c.beginPath();
-    c.moveTo(nx,ny); c.lineTo(nx+nw,ny);
-    c.lineTo(bx+bw,ny+30); c.lineTo(bx,ny+30);
-    c.closePath(); c.fill();
-    c.fillStyle='#303030';
-    c.beginPath();
-    c.moveTo(bx-4,ny+30); c.lineTo(bx+bw+4,ny+30);
-    c.lineTo(bx+bw+1,ny+42); c.lineTo(bx-1,ny+42);
-    c.closePath(); c.fill();
-
-    // Bezel — shadow + gradient fill
-    c.shadowColor='rgba(0,0,0,0.85)';
-    c.shadowBlur=28; c.shadowOffsetY=7;
-    var g=c.createLinearGradient(BX,BY,BX,BY+BH);
-    g.addColorStop(0,'#686868'); g.addColorStop(1,'#404040');
-    rr(c,BX,BY,BW,BH,16); c.fillStyle=g; c.fill();
-    c.shadowColor='transparent'; c.shadowBlur=0; c.shadowOffsetY=0;
-
-    // Bezel top-edge highlight
-    c.strokeStyle='rgba(255,255,255,0.10)'; c.lineWidth=1;
-    rr(c,BX+1,BY+1,BW-2,BH-2,15); c.stroke();
-
-    // Screen recess
-    c.fillStyle='#1a1a1a';
-    rr(c,SX-5,SY-5,SW+10,SH+10,5); c.fill();
-
-    // Ambient CRT glow
-    c.shadowColor='rgba(232,200,96,0.22)'; c.shadowBlur=32;
-    rr(c,SX,SY,SW,SH,3); c.fillStyle='rgba(0,0,0,0)'; c.fill();
-    c.shadowBlur=0;
-
-    // Composite the offscreen canvas onto the main canvas at the desired alpha
-    ctx.save();
-    ctx.globalAlpha = a;
-    ctx.drawImage(offC, 0, 0);
-    ctx.restore();
-  }
-
-  function drawScreen(powerProg, promptShown, typedN, cursorOn, grepProg){
-    ctx.save();
-    rr(ctx,SX,SY,SW,SH,3); ctx.clip();
-
-    // Background
-    ctx.fillStyle='#0d1e30'; ctx.fillRect(SX,SY,SW,SH);
-
-    if(powerProg > 0){
-      var bandH = SH * powerProg;
-      var cy    = SY + SH/2;
-
-      if(powerProg < 1){
-        // Clip content to expanding/collapsing band
-        ctx.save();
-        ctx.beginPath(); ctx.rect(SX, cy-bandH/2, SW, bandH); ctx.clip();
-        drawContent(promptShown, typedN, cursorOn, grepProg);
-        if(grepProg > 0) drawGrepOutput(grepProg);
-        ctx.restore();
-
-        // Bright edge lines at band boundary
-        var ea = (1 - powerProg) * 0.88;
-        ctx.shadowColor='#f0d878'; ctx.shadowBlur=10;
-        ctx.fillStyle='rgba(240,216,120,'+ea+')';
-        if(bandH > 2){
-          ctx.fillRect(SX, cy-bandH/2-1, SW, 2);
-          ctx.fillRect(SX, cy+bandH/2-1, SW, 2);
-        } else {
-          // Fully collapsed — single bright centre line
-          ctx.fillRect(SX, cy-1, SW, 2);
+  const F = '"Courier New", Courier, monospace';
+  let drawn = '';
+  function draw(shown, typed, cursor, grep) {
+    const key = [shown, typed, cursor, Math.round(grep * 400)].join();
+    if (key === drawn) return; drawn = key;
+    const g = scr.g, up = smooth(0, 0.16, grep);
+    g.shadowBlur = 0; g.fillStyle = '#04080d'; g.fillRect(0, 0, 1024, 768);
+    g.textBaseline = 'middle'; g.font = '700 50px ' + F;
+    const line = (shown ? '$ ' : '') + CMD.slice(0, typed), y = lerp(384, 82, up);
+    g.shadowColor = '#e8a030'; g.shadowBlur = 16; g.fillStyle = '#f2b750'; g.fillText(line, 62, y);
+    if (cursor) g.fillRect(66 + g.measureText(line).width, y - 27, 29, 52);
+    if (grep > 0.1) {
+      g.font = '700 32px ' + F;
+      const rows = clamp((grep - 0.1) / 0.55) * 10, found = smooth(0.62, 0.74, grep);
+      for (let r = 0; r < 10; r++) {
+        const a = clamp(rows - r); if (a <= 0) continue;
+        for (let c = 0; c < 5; c++) {
+          const n = r === 5 && c === 2, x = 64 + c * 184, yy = 170 + r * 57;
+          g.globalAlpha = a;
+          if (n) {
+            g.shadowColor = '#ffcf60'; g.shadowBlur = 14 + 34 * found; g.fillStyle = '#ffd873'; g.fillText('needle', x + 18, yy);
+            if (found > 0) { g.fillText('needle', x + 18, yy); g.globalAlpha = found; g.strokeStyle = '#ffd873'; g.lineWidth = 4; g.strokeRect(x + 4, yy - 25, 142, 48); }
+          } else { g.shadowBlur = 0; g.globalAlpha = a * (1 - 0.5 * found); g.fillStyle = '#93825a'; g.fillText('haystack', x, yy); }
         }
-        ctx.shadowBlur=0;
-      } else {
-        drawContent(promptShown, typedN, cursorOn, grepProg);
-        if(grepProg > 0) drawGrepOutput(grepProg);
       }
+      g.globalAlpha = 1;
     }
-
-    // Scanlines
-    ctx.globalAlpha=0.13; ctx.fillStyle='#000';
-    for(var sy=SY; sy<SY+SH; sy+=3) ctx.fillRect(SX,sy,SW,1);
-
-    // Vignette
-    ctx.globalAlpha=0.68;
-    var v=ctx.createRadialGradient(SX+SW/2,SY+SH/2,SH*0.12,SX+SW/2,SY+SH/2,SH*0.84);
-    v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1,'rgba(0,0,0,0.72)');
-    ctx.fillStyle=v; ctx.fillRect(SX,SY,SW,SH);
-
-    // Subtle glare
-    ctx.globalAlpha=0.032;
-    var gl=ctx.createLinearGradient(SX,SY,SX+SW*0.55,SY+SH*0.45);
-    gl.addColorStop(0,'rgba(255,255,255,1)'); gl.addColorStop(1,'rgba(255,255,255,0)');
-    ctx.fillStyle=gl; ctx.fillRect(SX,SY,SW,SH);
-
-    ctx.restore();
+    scr.tex.needsUpdate = true;
   }
 
-  // Pre-generated haystack layout: each row is an array of {word, isNeedle}
-  // We build this once so it's stable across frames.
-  // Screen width SW ~416px; "haystack" at 13px Courier ≈ 64px + 10px gap = 74px → 5 cols fits (~370px)
-  var HAYSTACK_ROWS = (function(){
-    var rows = [];
-    var COLS = 5, ROWS = 10;
-    var needleRow = 4, needleCol = 2; // 0-indexed, middle of the grid
-    for(var r=0; r<ROWS; r++){
-      var cols = [];
-      for(var c=0; c<COLS; c++){
-        var isN = (r===needleRow && c===needleCol);
-        cols.push({ word: isN ? 'needle' : 'haystack', isNeedle: isN });
-      }
-      rows.push(cols);
+  // ── The keyboard, which types ─────────────────────────────────────────
+  const kb = new T.Group(); kb.position.set(-0.01, 0, 0.27); kb.rotation.set(0.07, 0.04, 0); scene.add(kb);
+  add(rbox(0.50, 0.026, 0.185, 0.009), shellMat, 0, 0.022, 0, kb);
+  add(rbox(0.465, 0.006, 0.150, 0.004), dark, 0, 0.034, 0, kb);
+  const ROWS = ['`1234567890-=~', ' qwertyuiop[]\\', ' asdfghjkl;\'  ', ' zxcvbnm,./   '];
+  const cg = new T.CylinderGeometry(0.0135, 0.0178, 0.016, 4, 1).rotateY(Math.PI / 4);
+  cg.computeVertexNormals();
+  const flat = cg.toNonIndexed(); flat.computeVertexNormals();
+  const caps = new T.InstancedMesh(flat, std('#ffffff', { roughness: 0.55 }), 56);
+  const at = {}, base = [], m4 = new T.Matrix4(), c0 = new T.Color(P.cap), c1 = new T.Color(P.cap2);
+  ROWS.forEach((row, r) => [...row].forEach((ch, c) => {
+    const i = base.length; base.push([-0.205 + c * 0.0296 + r * 0.006, 0.046, -0.054 + r * 0.0290]);
+    if (ch !== ' ') at[ch] = i;
+    caps.setColorAt(i, c === 0 || c > 11 ? c1 : c0);
+  }));
+  caps.castShadow = caps.receiveShadow = true; kb.add(caps);
+  const space = add(rbox(0.19, 0.015, 0.025, 0.004), std(P.cap, { roughness: 0.55 }), -0.02, 0.046, 0.062, kb);
+  const enter = 13 + 14 * 2;
+  const press = (ch, t0, t) => { const k = t - t0; return k < -0.05 || k > 0.16 ? 0 : k < 0 ? 1 + k / 0.05 : 1 - k / 0.16; };
+  const cable = new T.CatmullRomCurve3([[0.18,0.02,0.19],[0.27,0.006,0.12],[0.36,0.006,0.02],[0.31,0.006,-0.2],[0.12,0.006,-0.42]].map(p => new T.Vector3(...p)));
+  add(new T.TubeGeometry(cable, 60, 0.004, 10), dark);
+
+  // floppies and a mug
+  const floppy = (c, x, y, z, ry) => { const f = new T.Group(); f.position.set(x, y, z); f.rotation.y = ry; scene.add(f);
+    add(rbox(0.09, 0.0035, 0.094, 0.0015), std(c, { roughness: 0.5 }), 0, 0, 0, f);
+    add(rbox(0.046, 0.0008, 0.028, 0.0003), std('#b9bec7', { metalness: 0.9, roughness: 0.3 }), 0.004, 0.0020, -0.032, f);
+    add(rbox(0.070, 0.0006, 0.046, 0.0003), std('#efe9da', { roughness: 0.9 }), 0, 0.0020, 0.020, f);
+    for (let i = 0; i < 3; i++) add(rbox(0.056, 0.0004, 0.0012, 0.0002), std('#8fa0bb'), 0, 0.0024, 0.010 + i * 0.010, f, false); };
+  floppy('#22344f', -0.395, 0.003, 0.13, 0.35); floppy('#7d2f2a', -0.388, 0.0068, 0.125, 0.12); floppy('#1d1f24', -0.392, 0.0106, 0.128, 0.52);
+  const mug = new T.Group(); mug.position.set(0.395, 0, 0.09); scene.add(mug);
+  const cer = new T.MeshPhysicalMaterial({ color: P.mug, roughness: 0.3, clearcoat: 0.6, side: T.DoubleSide });
+  add(lathe([[0,0],[.034,0],[.039,.005],[.041,.02],[.041,.09],[.0395,.0925],[.037,.09],[.036,.012],[0,.01]]), cer, 0, 0, 0, mug);
+  add(new T.TorusGeometry(0.024, 0.0055, 14, 32, Math.PI * 1.15), cer, 0.039, 0.047, 0, mug).rotation.z = -Math.PI * 0.575;
+  add(new T.CircleGeometry(0.0365, 40), std('#2a1409', { roughness: 0.4 }), 0, 0.078, 0, mug, false).rotation.x = -Math.PI / 2;
+  const pt = puff(), steam = [0,1,2,3,4].map(() => { const s = new T.Sprite(new T.SpriteMaterial({ map: pt, transparent: true, depthWrite: false })); mug.add(s); return s; });
+
+  scene.add(new T.HemisphereLight(isLight ? '#eef4ff' : '#86a8d8', '#5b4a3a', P.hemi));
+  const key = keyLight(scene, isLight ? '#fff0da' : '#9dbcf0', P.key, [-1.4, 2.0, 1.5], 0.9);
+  const rim = new T.DirectionalLight(isLight ? '#dfeaff' : '#6f95d6', isLight ? 0.5 : 0.7); rim.position.set(1.8, 1.2, -0.4); scene.add(rim);
+
+  const V = new T.Vector3();
+  return T0 => {
+    const t = T0 % LOOP;
+    let pw = 0;
+    if (t >= P1 && t < P2) pw = easeInOut((t - P1) / ON) * 0.999 + 0.001;
+    else if (t >= P2 && t < P6) pw = 1.02;
+    else if (t >= P6 && t < P7) pw = Math.max(0.004, 1 - easeInOut(clamp((t - P6) / (OFF * 0.8)))) * (1 - smooth(0.9, 1, (t - P6) / OFF));
+    const typed = t < P3 ? 0 : t < P4 ? Math.floor((t - P3) / TYPE * CMD.length + 0.001) : CMD.length;
+    const grep = t < P5 ? 0 : clamp((t - P5) / GREP * 1.25);
+    const cursor = t >= P2 && t < P5 && ((t >= P3 && t < P4) || Math.sin(T0 * 6) > -0.1);
+    if (pw > 0) draw(t >= P1, typed, cursor, grep);
+    su.pw.value = pw; su.time.value = T0;
+    glow.intensity = Math.min(1, pw * 1.4) * (isLight ? 1.0 : 4.6) * (0.85 + 0.35 * smooth(0.1, 0.6, grep)) * (1 + 0.02 * Math.sin(T0 * 31));
+    led.color.set('#ffb03a').multiplyScalar(pw > 0 ? 1.6 : 0.10);
+
+    const down = {}; let sp = 0;
+    for (let i = 0; i < CMD.length; i++) {
+      const p = press(CMD[i], P3 + (i + 1) / CMD.length * TYPE, t);
+      if (CMD[i] === ' ') sp = Math.max(sp, p); else down[at[CMD[i]]] = Math.max(down[at[CMD[i]]] || 0, p);
     }
-    return rows;
-  })();
+    down[enter] = press('', P5 - 0.04, t);
+    base.forEach((b, i) => caps.setMatrixAt(i, m4.makeTranslation(b[0], b[1] - 0.006 * (down[i] || 0), b[2])));
+    caps.instanceMatrix.needsUpdate = true; space.position.y = 0.046 - 0.006 * sp;
 
-  function drawGrepOutput(progress){
-    // progress: 0→1 over TGR seconds
-    // Rows of haystack words scroll in from top; needle glows yellow mid-stream.
-    var lineH = 22;
-    var tx = SX + 18;
-    // Start below the prompt line (which sits near the top of the screen in this phase)
-    var promptLineY = SY + 16;
-    var topY = promptLineY + lineH + 4;
+    steam.forEach((s, i) => { const u = (T0 * 0.2 + i / 5) % 1; s.position.set(Math.sin(u * 5 + i * 2) * 0.014, 0.09 + u * 0.16, 0); s.scale.setScalar(0.03 + u * 0.07); s.material.opacity = 0.16 * Math.sin(Math.PI * u); });
 
-    ctx.font = '13px "Courier New",Courier,monospace';
-    ctx.textBaseline = 'top';
-
-    var totalRows = HAYSTACK_ROWS.length;
-    // Animate rows appearing: last row fully visible at progress ~0.85
-    var rowsVisible = Math.min(totalRows, (progress / 0.85) * totalRows);
-
-    for(var r=0; r < totalRows; r++){
-      var rowAlpha = Math.max(0, Math.min(1, rowsVisible - r));
-      if(rowAlpha <= 0) continue;
-      ctx.globalAlpha = rowAlpha;
-
-      var x = tx;
-      var y = topY + r * lineH;
-      var row = HAYSTACK_ROWS[r];
-      for(var c=0; c < row.length; c++){
-        var cell = row[c];
-        if(cell.isNeedle){
-          ctx.shadowColor = '#f0d878'; ctx.shadowBlur = 14;
-          ctx.fillStyle = '#f0d878';
-        } else {
-          ctx.shadowBlur = 0;
-          ctx.fillStyle = '#5a6270';
-        }
-        ctx.fillText(cell.word, x, y);
-        x += ctx.measureText(cell.word).width + 14;
-      }
-      ctx.shadowBlur = 0;
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawContent(promptShown, typedN, cursorOn, grepProg){
-    ctx.globalAlpha=1;
-    // When grep output is showing, slide the prompt line up to the top
-    var centreY = SY + SH/2;
-    var topY    = SY + 16 + 6; // baseline-middle equivalent for 17px font
-    var ty = grepProg > 0 ? topY + (centreY - topY) * (1 - Math.min(1, grepProg * 4)) : centreY;
-    var tx=SX+18;
-    ctx.font='17px "Courier New",Courier,monospace';
-    ctx.textBaseline='middle';
-
-    var line = (promptShown ? PROMPT : '') + CMD.slice(0,typedN);
-    ctx.shadowColor='#e8c860'; ctx.shadowBlur=16;
-    ctx.fillStyle='#f0d878';
-    ctx.fillText(line, tx, ty);
-    ctx.shadowBlur=0;
-
-    if(cursorOn){
-      var tw = ctx.measureText(line).width;
-      ctx.shadowColor='#e8c860'; ctx.shadowBlur=12;
-      ctx.fillStyle='#f0d878';
-      ctx.fillRect(tx+tw+1, ty-9, 10, 18); // block cursor
-      ctx.shadowBlur=0;
-    }
-  }
-
-  function frame(ts){
-    if(!lastTs) lastTs=ts;
-    var dt=Math.min((ts-lastTs)/1000, 0.05);
-    lastTs=ts; t=(t+dt)%TOTAL;
-
-    ctx.fillStyle = isLight ? '#f4f4f8' : '#264a73'; ctx.fillRect(0,0,W,H);
-
-    var monA=0, powerProg=0, promptShown=false, typedN=0, cursorOn=false, showScr=false, grepProg=0;
-
-    // Cursor blink ~1 Hz
-    cursorOn = Math.sin(ts * Math.PI / 520) > 0;
-
-    if(t < P1){
-      // Fade in monitor, screen off
-      monA = ease(t/TFI);
-
-    } else if(t < P2){
-      // Power on — screen expands from centre
-      monA=1; showScr=true;
-      powerProg = ease((t-P1)/TPO);
-      cursorOn=false;  // no cursor during power-on
-
-    } else if(t < P3){
-      // Idle — prompt visible, cursor blinks
-      monA=1; showScr=true; powerProg=1; promptShown=true;
-
-    } else if(t < P4){
-      // Typing "grep needle"
-      monA=1; showScr=true; powerProg=1; promptShown=true;
-      typedN = Math.min(CMD.length, Math.floor(((t-P3)/TTY)*CMD.length));
-      cursorOn=true;  // cursor follows typing
-
-    } else if(t < P5){
-      // Hold — full command, cursor blinks
-      monA=1; showScr=true; powerProg=1; promptShown=true; typedN=CMD.length;
-
-    } else if(t < P6){
-      // Grep output — haystack stream floods screen, needle glows yellow
-      monA=1; showScr=true; powerProg=1; promptShown=true; typedN=CMD.length;
-      cursorOn=false;
-      grepProg = ease((t-P5)/TGR);
-
-    } else if(t < P7){
-      // Power off — screen collapses to centre line
-      monA=1; showScr=true; promptShown=true; typedN=CMD.length; grepProg=1;
-      powerProg = 1 - ease((t-P6)/TPF);
-
-    } else {
-      // Fade out monitor
-      monA = 1 - ease((t-P7)/TFO);
-    }
-
-    drawMonitor(monA);
-    if(showScr) drawScreen(powerProg, promptShown, typedN, cursorOn, grepProg);
-
-    requestAnimationFrame(frame);
-  }
-
-  requestAnimationFrame(frame);
-})();
+    // lean in to read the output, then back out
+    const lean = smooth(P5, P5 + 2.2, t) * (1 - smooth(P6 - 0.2, LOOP, t));
+    const w = T0 * 2 * Math.PI / LOOP;
+    camera.position.set(lerp(0.52, 0.24, lean) + 0.02 * Math.sin(w), lerp(0.46, 0.38, lean), lerp(1.22, 1.0, lean));
+    camera.lookAt(V.set(lerp(0.0, 0.0, lean), lerp(0.225, 0.262, lean), 0));
+  };
+});
 </script>
 </body>
 </html>
