@@ -3,6 +3,10 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<link rel="modulepreload" href="lib/three.bundle.js">
+<link rel="modulepreload" href="lib/stage.js">
+<link rel="modulepreload" href="lib/kit.js">
+<link rel="preload" href="baked/agent-day.bin" as="fetch" crossorigin>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
 html, body { height:100%; overflow:hidden; }
@@ -16,7 +20,7 @@ canvas { display:block; }
     (new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark') + '.jpg)';
 </script>
 <script type="module">
-import { T, isLight, clamp, lerp, smooth, easeInOut, makeRng, canvasTexture, noise3, fbm, sdf, bakeSdf, createStage } from './lib/stage.js';
+import { T, isLight, clamp, lerp, smooth, easeInOut, makeRng, canvasTexture, noise3, fbm, sdf, bakeSdf, loadBaked, createStage } from './lib/stage.js';
 import { std, rbox, adder, wood, grain, puff } from './lib/kit.js';
 
 const rng = makeRng(20260927);
@@ -35,6 +39,8 @@ const P = isLight ? {
   sun:2.6, hemi:0.42, env:0.26, cloud:[0.62,0.74,0.95], exposure:1.05
 };
 const GOLD = new T.Color('#ffc04a');
+
+const baked = await loadBaked('agent-day');
 
 createStage({
   fov: 36.5, exposure: P.exposure, env: P.env,
@@ -250,7 +256,7 @@ createStage({
     limb([0.185, 1.045, 0], [0.245, 0.83, -0.06], 0.062, 0.046), limb([0.245, 0.83, -0.06], [0.145, 0.79, -0.335], 0.045, 0.031));
   const cloth = blend(0.035, sweater, sleeves);
   const clothFolds = (x, y, z) => cloth(x, y, z) + 0.007 * (noise3(x * 13 + 5, y * 24, z * 13) - 0.5) + 0.003 * Math.sin(y * 70 + x * 18) * smooth(0.17, 0.24, Math.abs(x));
-  const bodyGeo = bakeSdf(clothFolds, [-0.34, 0.5, -0.40], [0.34, 1.24, 0.19], 0.0095);
+  const bodyGeo = baked.geo('body', () => bakeSdf(clothFolds, [-0.34, 0.5, -0.40], [0.34, 1.24, 0.19], 0.0095));
   { // wrap the knit around the body
     const p = bodyGeo.attributes.position, uv = new Float32Array(p.count * 2);
     for (let i = 0; i < p.count; i++) { uv[i*2] = p.getX(i) * 62; uv[i*2+1] = p.getY(i) * 62; }
@@ -260,16 +266,16 @@ createStage({
 
   const skin = new T.MeshPhysicalMaterial({ color: P.skin, roughness: 0.55, sheen: 0.3, sheenColor: new T.Color('#ff9d7a') });
   const head = new T.Group(); head.position.set(0, 1.16, -0.01); body.add(head);
-  add(bakeSdf(blend(0.03,
+  add(baked.geo('head', () => bakeSdf(blend(0.03,
     limb([0, -0.05, 0.005], [0, 0.07, 0.0], 0.050, 0.050), el([0, 0.155, -0.005], [0.076, 0.105, 0.092]),
     el([0, 0.09, -0.045], [0.055, 0.055, 0.052]), el([-0.079, 0.125, 0.0], [0.011, 0.030, 0.019]), el([0.079, 0.125, 0.0], [0.011, 0.030, 0.019])),
-    [-0.12, -0.12, -0.13], [0.12, 0.29, 0.13], 0.0075), skin, 0, 0, 0, head);
+    [-0.12, -0.12, -0.13], [0.12, 0.29, 0.13], 0.0075)), skin, 0, 0, 0, head);
   const hairBase = blend(0.025, el([0, 0.180, 0.012], [0.088, 0.096, 0.098]), el([0, 0.115, 0.045], [0.068, 0.070, 0.058]));
-  add(bakeSdf((x, y, z) => {
+  add(baked.geo('hair', () => bakeSdf((x, y, z) => {
     const a = Math.atan2(x, z + 0.02);
     const strands = 0.011 * (noise3(a * 11 + 40, y * 9 + a * 2, 2) - 0.5) + 0.005 * (noise3(a * 30 + 90, y * 14, 7) - 0.5);
     return Math.max(hairBase(x, y, z) + strands, 0.052 - y + 0.4 * Math.abs(x) + Math.max(0, -z) * 1.7);
-  }, [-0.12, 0.0, -0.13], [0.12, 0.31, 0.14], 0.005), new T.MeshPhysicalMaterial({ color: P.hair, roughness: 0.5, sheen: 0.6, sheenRoughness: 0.35, sheenColor: new T.Color('#9a7a5c') }), 0, 0, 0, head);
+  }, [-0.12, 0.0, -0.13], [0.12, 0.31, 0.14], 0.005)), new T.MeshPhysicalMaterial({ color: P.hair, roughness: 0.5, sheen: 0.6, sheenRoughness: 0.35, sheenColor: new T.Color('#9a7a5c') }), 0, 0, 0, head);
 
   // headphones
   const cup = std(isLight ? '#e9e6df' : '#c9c3b6', { roughness: 0.35 });
@@ -281,7 +287,7 @@ createStage({
 
   const hands = HAND.map((h, s) => {
     const g = new T.Group(); g.position.set(...h); me.add(g);
-    add(bakeSdf(blend(0.012, el([0, 0.006, 0.02], [0.036, 0.015, 0.042]), limb([0, 0.006, 0.05], [s ? 0.012 : -0.012, 0.006, 0.09], 0.02, 0.023)), [-0.06, -0.03, -0.04], [0.06, 0.05, 0.13], 0.006), skin, 0, 0, 0, g);
+    add(baked.geo('hand' + s, () => bakeSdf(blend(0.012, el([0, 0.006, 0.02], [0.036, 0.015, 0.042]), limb([0, 0.006, 0.05], [s ? 0.012 : -0.012, 0.006, 0.09], 0.02, 0.023)), [-0.06, -0.03, -0.04], [0.06, 0.05, 0.13], 0.006)), skin, 0, 0, 0, g);
     const fingers = [-1.5, -0.5, 0.5, 1.5].map(i => {
       const f = add(new T.CapsuleGeometry(0.0078, 0.046, 6, 12).translate(0, -0.026, 0), skin, i * 0.0175, 0.008, -0.012, g);
       f.rotation.x = 1.12; return f;
@@ -290,10 +296,10 @@ createStage({
   });
 
   const legs = std(isLight ? '#5b6475' : '#232c3d', { roughness: 0.9 });
-  add(bakeSdf(blend(0.04, el([0, 0.54, 0.02], [0.18, 0.10, 0.14]),
+  add(baked.geo('legs', () => bakeSdf(blend(0.04, el([0, 0.54, 0.02], [0.18, 0.10, 0.14]),
     limb([-0.09, 0.53, 0], [-0.12, 0.54, -0.40], 0.085, 0.062), limb([0.09, 0.53, 0], [0.12, 0.54, -0.40], 0.085, 0.062),
     limb([-0.12, 0.54, -0.40], [-0.12, 0.08, -0.36], 0.060, 0.042), limb([0.12, 0.54, -0.40], [0.12, 0.08, -0.36], 0.060, 0.042)),
-    [-0.24, 0.02, -0.5], [0.24, 0.68, 0.2], 0.016), legs, 0, 0, 0, me);
+    [-0.24, 0.02, -0.5], [0.24, 0.68, 0.2], 0.016)), legs, 0, 0, 0, me);
 
   // chair
   const chairMat = std(P.chair, { roughness: 0.75 });
@@ -317,7 +323,8 @@ createStage({
   const CC = V(-0.56, 1.97, 0.22);
   const PUFFS = [[0,.10,0,.23],[-.25,.06,.02,.20],[.25,.05,-.02,.19],[-.40,-.05,0,.15],[.41,-.05,.01,.15],
                  [-.21,-.09,.05,.17],[.03,-.10,.03,.19],[.23,-.09,.04,.16],[-.10,.16,-.04,.16],[.13,.15,.05,.16]];
-  const NX = 104, NY = 76, NZ = 56, vol = new Uint8Array(NX * NY * NZ);
+  const NX = 104, NY = 76, NZ = 56, vol = baked.bytes('cloud', () => {
+  const vol = new Uint8Array(NX * NY * NZ);
   for (let k = 0, o = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++, o++) {
     const x = C0.x + CS.x * (i + .5) / NX - CC.x, y = C0.y + CS.y * (j + .5) / NY - CC.y, z = C0.z + CS.z * (k + .5) / NZ - CC.z;
     let d = 1;
@@ -326,6 +333,9 @@ createStage({
     const n = fbm(x * 9 + 20, y * 9 + 20, z * 9 + 20, 4) - 0.5;
     vol[o] = 255 * clamp((-d + n * 0.17) / 0.09);
   }
+  return vol;
+  });
+  baked.save();
   const volTex = new T.Data3DTexture(vol, NX, NY, NZ);
   volTex.format = T.RedFormat; volTex.minFilter = volTex.magFilter = T.LinearFilter; volTex.unpackAlignment = 1; volTex.needsUpdate = true;
 

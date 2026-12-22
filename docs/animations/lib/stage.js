@@ -49,10 +49,11 @@ export function noise3(x, y, z) {
   const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
   let u = x - xi, v = y - yi, w = z - zi;
   u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); w = w * w * (3 - 2 * w);
-  const e = (a, b, c) => hash3(xi + a, yi + b, zi + c);
-  return lerp(
-    lerp(lerp(e(0,0,0), e(1,0,0), u), lerp(e(0,1,0), e(1,1,0), u), v),
-    lerp(lerp(e(0,0,1), e(1,0,1), u), lerp(e(0,1,1), e(1,1,1), u), v), w);
+  const a = hash3(xi, yi, zi), b = hash3(xi, yi + 1, zi), c = hash3(xi, yi, zi + 1), d = hash3(xi, yi + 1, zi + 1);
+  const p = a + (hash3(xi + 1, yi, zi) - a) * u, q = b + (hash3(xi + 1, yi + 1, zi) - b) * u;
+  const r = c + (hash3(xi + 1, yi, zi + 1) - c) * u, s = d + (hash3(xi + 1, yi + 1, zi + 1) - d) * u;
+  const m = p + (q - p) * v, n = r + (s - r) * v;
+  return m + (n - m) * w;
 }
 export function fbm(x, y, z, oct = 4) {
   let a = 0.5, s = 0, n = 0;
@@ -128,6 +129,60 @@ export function bakeSdf(f, min, max, cell) {
   return geo;
 }
 
+// ── Shapes computed ahead of time ───────────────────────────────────────────
+// Sculpting takes most of a second, so a scene can ship the results as
+// baked/<name>.bin. geo() and bytes() return the stored copy, or compute it if
+// the file is missing. After changing a baked shape, open the page with ?bake
+// and replace the file with the one it downloads.
+// (Stored as differences from the previous vertex or quad, which compress far better.)
+const delta = (a, n) => { for (let i = a.length - 1; i >= n; i--) a[i] -= a[i - n]; return a; };
+const undelta = (a, n) => { for (let i = n; i < a.length; i++) a[i] += a[i - n]; return a; };
+export async function loadBaked(name) {
+  const baking = params.has('bake'), out = [], store = {};
+  if (!baking) try {
+    const res = await fetch('baked/' + name + '.bin', { signal: AbortSignal.timeout(700) });
+    if (!res.ok) throw new Error(res.status);
+    const buf = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    const len = new Uint32Array(buf, 0, 1)[0];
+    for (const e of JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len)))) store[e.key] = { e, at: k => buf.slice(e.parts[k][0], e.parts[k][0] + e.parts[k][1]) };
+  } catch (e) { /* missing, or slower to fetch than to compute */ }
+  return {
+    geo(key, make) {
+      const s = store[key];
+      if (!s) {
+        const g = make();
+        if (baking) {
+          const p = g.attributes.position.array, k = Math.max(...Array.from(p, Math.abs)) / 32767;
+          out.push({ key, scale: k, parts: [delta(Int16Array.from(p, v => Math.round(v / k)), 3), Int8Array.from(g.attributes.normal.array, v => Math.round(v * 127)), delta(Int32Array.from(g.index.array), 6)] });
+        }
+        return g;
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.BufferAttribute(Float32Array.from(undelta(new Int16Array(s.at(0)), 3), v => v * s.e.scale), 3));
+      g.setAttribute('normal', new T.BufferAttribute(new Int8Array(s.at(1)), 3, true));
+      g.setIndex(new T.BufferAttribute(new Uint32Array(undelta(new Int32Array(s.at(2)), 6).buffer), 1));
+      return g;
+    },
+    bytes(key, make) {
+      if (store[key]) return new Uint8Array(store[key].at(0));
+      const d = make(); if (baking) out.push({ key, parts: [d] }); return d;
+    },
+    async save() {
+      if (!baking) return;
+      let head = '', off = 0;
+      for (let pass = 0; pass < 4; pass++) {          // offsets depend on the header's own length
+        off = 4 + head.length;
+        head = JSON.stringify(out.map(o => ({ key: o.key, scale: o.scale, parts: o.parts.map(p => { off = Math.ceil(off / 4) * 4; const r = [off, p.byteLength]; off += p.byteLength; return r; }) })));
+        head = head.padEnd(Math.ceil(head.length / 64) * 64);
+      }
+      const buf = new Uint8Array(off); new Uint32Array(buf.buffer, 0, 1)[0] = head.length; buf.set(new TextEncoder().encode(head), 4);
+      JSON.parse(head).forEach((e, i) => e.parts.forEach((r, k) => { const p = out[i].parts[k]; buf.set(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), r[0]); }));
+      const blob = await new Response(new Blob([buf]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      const a = document.createElement('a'); a.href = window.__baked = URL.createObjectURL(blob); a.download = name + '.bin'; a.click();
+    }
+  };
+}
+
 // ── Stage ───────────────────────────────────────────────────────────────────
 // build(stage) returns update(t, dt). Returns false if the still should stand.
 export function createStage({ fov = 35, exposure = 1, bloom, dof, env = 0.4 }, build) {
@@ -182,6 +237,8 @@ export function createStage({ fov = 35, exposure = 1, bloom, dof, env = 0.4 }, b
   }
 
   // Run only while on screen, and drop resolution if the machine can't keep up.
+  // A page that keeps the iframe around can pause it: set data-paused, then post 'stage:sync'.
+  const held = () => { try { return !!window.frameElement && window.frameElement.dataset.paused === '1'; } catch (e) { return false; } };
   let t = 0, last = 0, raf = 0, visible = true, slow = 0, frames = 0, shown = false;
   function frame(ts) {
     raf = requestAnimationFrame(frame);
@@ -199,11 +256,12 @@ export function createStage({ fov = 35, exposure = 1, bloom, dof, env = 0.4 }, b
     window.__fps = { slow, ratio, t };
   }
   function sync() {
-    const run = visible && !document.hidden;
+    const run = visible && !document.hidden && !held();
     if (run && !raf) { last = 0; raf = requestAnimationFrame(frame); }
     if (!run && raf) { cancelAnimationFrame(raf); raf = 0; }
   }
   document.addEventListener('visibilitychange', sync);
+  window.addEventListener('message', e => { if (e.origin === location.origin && e.data === 'stage:sync') sync(); });
   new IntersectionObserver(e => { visible = e[e.length-1].isIntersecting; sync(); }).observe(document.documentElement);
   sync();
   return true;
