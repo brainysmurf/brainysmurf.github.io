@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<link rel="modulepreload" href="lib/three.bundle.js">
+<link rel="modulepreload" href="lib/stage.js">
+<link rel="modulepreload" href="lib/kit.js">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { height:100%; overflow:hidden; }
+body { background:#101827 center/cover no-repeat; }
+canvas { display:block; }
+</style>
+</head>
+<body>
+<script>
+  document.body.style.backgroundImage = 'url(stills/cardboard-rigging-' +
+    (new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark') + '.jpg)';
+</script>
+<script type="module">
+import { T, isLight, clamp, lerp, smooth, makeRng, canvasTexture, createStage } from './lib/stage.js';
+import { std, rbox, lathe, adder, grain, wood, keyLight } from './lib/kit.js';
+
+// A school show under a grand chandelier. The audience can't see what holds it up.
+//
+//    0  the hall only: it hangs there as if by magic
+//    3  the view lifts to the loft: the rigging is cardboard, tape and string
+//  6.9  a stagehand trips on it, and it all comes down, stopping just above the heads
+//   12  the lights dip and proper rigging goes in
+// 16.5  the same trip; nothing moves
+// 18.9  the drop, on cue this time, and safe; then back up
+//   26  the view closes in on the hall again (the rigging is swapped back out of sight)
+const LOOP = 28, TRIP = 6.9, TRIP2 = 16.5, CUE = 18.9;
+const P = isLight
+  ? { bg:'#e8dfce', shell:'#cdbb9c', wall:'#b9695a', loft:'#a99a86', key:1.35, keyC:'#fff1d8', hemi:0.75, env:0.30, exp:0.86, spot:26, glow:3.0, loftB:3.5, flame:1.25 }
+  : { bg:'#101827', shell:'#5d5a5c', wall:'#6e2f35', loft:'#4d4541', key:0.38, keyC:'#a9c2f0', hemi:0.34, env:0.14, exp:1.05, spot:46, glow:5.5, loftB:6.5, flame:1.8 };
+const X = 3.1, BACK = -1.9, FRONT = 1.15, CEIL = 2.72, LOFT = 2.86, ROOF = 4.36, CZ = 0.1;
+const BEAM = LOFT + 0.95, HOME = 1.86, SAFE = 1.12, CRASH = 0.90;    // heights of the chandelier's lower ring
+
+createStage({ fov: 30, exposure: P.exp, env: P.env,
+  bloom: { strength: isLight ? 0.12 : 0.32, radius: 0.5, threshold: isLight ? 1.2 : 1.0 },
+  dof: { focus: 8.7, aperture: 0.0005, maxblur: 0.004 }
+}, ({ scene, camera, dofPass }) => {
+  const add = adder(scene), rng = makeRng(1986);
+  scene.background = new T.Color(P.bg);
+  const paint = (c, o) => std(c, { roughness: 0.8, ...o });
+  const gold = std('#d3a148', { metalness: 0.55, roughness: 0.38 }), iron = std(isLight ? '#59606b' : '#8b93a1', { metalness: 0.6, roughness: 0.42 });
+
+  // ── The building, cut open ────────────────────────────────────────────
+  const shell = paint(P.shell, { bumpMap: grain([6, 6], 5), bumpScale: 0.5, roughness: 0.95 }), D = FRONT - BACK, MID = (FRONT + BACK) / 2;
+  const boards = std('#ffffff', { map: wood('#8a5d3a', 8, [2, 1]), roughness: 0.7 });
+  add(rbox(2 * X + 0.32, 0.30, D, 0.02), shell, 0, -0.15, MID);
+  for (const s of [-1, 1]) add(rbox(0.16, ROOF + 0.2, D, 0.02), shell, s * (X + 0.08), ROOF / 2, MID);
+  add(rbox(2 * X + 0.4, 0.14, D + 0.06, 0.02), shell, 0, ROOF + 0.07, MID);
+  // the ceiling, with a round hole for the rope
+  const cs = new T.Shape([[-X, BACK], [X, BACK], [X, FRONT], [-X, FRONT]].map(p => new T.Vector2(...p)));
+  cs.holes.push(new T.Path().absarc(0, CZ, 0.15, 0, Math.PI * 2, true));
+  add(new T.ExtrudeGeometry(cs, { depth: LOFT - CEIL, bevelEnabled: false, curveSegments: 32 }).rotateX(Math.PI / 2), shell, 0, LOFT, 0);
+  add(rbox(2 * X, 0.02, 0.9, 0.004), boards, 0, LOFT + 0.01, 0.70);
+  add(rbox(2 * X, 0.02, 1.0, 0.004), boards, 0, LOFT + 0.01, -0.60);
+  add(new T.TorusGeometry(0.44, 0.035, 10, 64).rotateX(Math.PI / 2), gold, 0, CEIL, CZ);
+  add(new T.TorusGeometry(0.19, 0.03, 10, 48).rotateX(Math.PI / 2), gold, 0, CEIL, CZ);
+  add(rbox(2 * X, 0.10, 0.06, 0.02), gold, 0, CEIL + 0.07, FRONT + 0.01);
+  add(new T.PlaneGeometry(2 * X, CEIL), paint(P.wall), 0, CEIL / 2, BACK + 0.02);
+  const planks = std('#ffffff', { map: wood(P.loft, 9, [2, 1]), roughness: 0.9 });
+  add(new T.PlaneGeometry(2 * X, ROOF - LOFT), planks, 0, (LOFT + ROOF) / 2, BACK + 0.55);
+  for (const x of [-2.4, -0.8, 0.8, 2.4]) add(rbox(0.09, ROOF - LOFT, 0.09, 0.01), boards, x, (LOFT + ROOF) / 2, BACK + 0.6);
+  // gilded boxes at the sides
+  for (const s of [-1, 1]) for (const y of [0.95, 1.75]) { add(rbox(0.34, 0.24, 0.80, 0.05), paint('#e9dcc0'), s * (X - 0.15), y, -0.45); add(rbox(0.37, 0.04, 0.84, 0.015), gold, s * (X - 0.15), y + 0.13, -0.45); }
+
+  // ── The stage ─────────────────────────────────────────────────────────
+  const SX = 1.85, red = paint('#8e2029', { side: T.DoubleSide, roughness: 0.9 });
+  add(rbox(2 * SX + 0.5, 0.34, 0.95, 0.02), boards, 0, 0.17, BACK + 0.5);
+  const pleat = (w, h, folds, amp, scallop = 0) => { const g = new T.PlaneGeometry(w, h, folds * 10, 12), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) { const u = p.getX(i) / w + 0.5, v = 0.5 - p.getY(i) / h; p.setZ(i, amp * Math.sin(u * folds * 2 * Math.PI)); if (scallop) p.setY(i, p.getY(i) - scallop * v * Math.abs(Math.sin(u * 6 * Math.PI))); }
+    g.computeVertexNormals(); return g; };
+  const sky = canvasTexture(16, 256, (g, w, h) => { const q = g.createLinearGradient(0, 0, 0, h); q.addColorStop(0, isLight ? '#5b98bd' : '#22407a'); q.addColorStop(1, isLight ? '#f6d9a4' : '#c98560'); g.fillStyle = q; g.fillRect(0, 0, w, h); });
+  add(new T.PlaneGeometry(2 * SX, 1.9), paint('#ffffff', { map: sky }), 0, 1.29, BACK + 0.05);
+  for (const s of [-1, 1]) { add(pleat(0.55, 1.9, 7, 0.03), red, s * (SX - 0.24), 1.29, BACK + 0.62); add(rbox(0.14, 2.0, 0.14, 0.02), gold, s * (SX + 0.05), 1.32, BACK + 0.66); }
+  add(rbox(2 * SX + 0.24, 0.16, 0.14, 0.02), gold, 0, 2.34, BACK + 0.66);
+  add(pleat(2 * SX, 0.26, 34, 0.02, 0.10), red, 0, 2.16, BACK + 0.64);
+  for (const [x, h] of [[-0.95, 0.75], [1.05, 0.9]]) { add(new T.CylinderGeometry(0.03, 0.04, 0.35, 10), paint('#6b452a'), x, 0.5, BACK + 0.25); for (let i = 0; i < 3; i++) add(new T.ConeGeometry(0.24 - i * 0.055, 0.34, 24), paint('#4f8a5b'), x, 0.72 + i * 0.19 * h / 0.8, BACK + 0.25); }
+
+  // ── People ────────────────────────────────────────────────────────────
+  const robe = lathe([[0, 0], [0.13, 0], [0.125, 0.05], [0.08, 0.30], [0.09, 0.38], [0.03, 0.43], [0, 0.43]], 28);
+  const UP = new T.Vector3(0, 1, 0), va = new T.Vector3(), vb = new T.Vector3();
+  const reach = (m, a, b) => { va.set(...a); vb.set(...b); m.position.copy(va).add(vb).multiplyScalar(0.5); vb.sub(va); m.scale.y = Math.max(0.001, vb.length()); m.quaternion.setFromUnitVectors(UP, vb.normalize()); };
+  function person(x, y, z, cloth, skin, s, hair) {
+    const g = new T.Group(); g.position.set(x, y, z); g.scale.setScalar(s); scene.add(g);
+    add(robe, paint(cloth), 0, 0, 0, g); add(new T.SphereGeometry(0.075, 24, 18), paint(skin), 0, 0.49, 0, g);
+    add(new T.SphereGeometry(0.081, 24, 14, 0, 6.3, 0, 1.35), paint(hair), 0, 0.497, -0.008, g);
+    const arms = [0, 1].map(() => add(new T.CylinderGeometry(0.024, 0.028, 1, 12), paint(cloth), 0, 0, 0, g)), hands = [0, 1].map(() => add(new T.SphereGeometry(0.032, 14, 12), paint(skin), 0, 0, 0, g));
+    return { g, x, y, s, arm(i, from, to) { reach(arms[i], from, to); hands[i].position.set(...to); } };
+  }
+  // two animal costumes between three players
+  const cast = [person(-0.55, 0.34, BACK + 0.72, '#efe8dc', '#e0b18c', 1.0, '#efe8dc'), person(0, 0.34, BACK + 0.78, '#8a5532', '#8d5a3c', 1.0, '#8a5532'), person(0.55, 0.34, BACK + 0.72, '#3d78a8', '#c58e68', 0.95, '#2c211c')];
+  for (const s of [-1, 1]) { const e = add(new T.SphereGeometry(0.026, 14, 12).scale(1, 3.4, 0.7), paint('#efe8dc'), s * 0.035, 0.63, 0, cast[0].g); e.rotation.z = -s * 0.16; add(new T.SphereGeometry(0.033, 14, 12), paint('#8a5532'), s * 0.06, 0.565, 0, cast[1].g); }
+  const hand = person(-2.6, LOFT + 0.02, 0.62, isLight ? '#2f4a63' : '#41658a', '#c58e68', 1.62, '#2c211c');
+  const hat = new T.Group(); hat.position.set(0, 0.512, 0); hand.g.add(hat);
+  add(new T.SphereGeometry(0.092, 24, 14, 0, 6.3, 0, 1.5), paint('#f0b92e', { roughness: 0.4 }), 0, 0, 0, hat); add(new T.CylinderGeometry(0.112, 0.112, 0.012, 28), paint('#f0b92e', { roughness: 0.4 }), 0.012, 0.004, 0, hat);
+
+  // the good seats
+  for (const s of [-1, 1]) for (const [j, y] of [0.95, 1.75].entries()) for (const k of [0, 1]) {
+    const c = ['#d29a3a', '#4f7a5c', '#b4553f', '#7a5277'][(j * 2 + k + (s > 0 ? 1 : 0)) % 4], p = person(s * (X - 0.14), y - 0.08, -0.64 + k * 0.36, c, ['#8d5a3c', '#e0b18c', '#c58e68'][(j + k) % 3], 0.72, ['#2c211c', '#a7773f', '#5b3b26'][(j * 2 + k) % 3]);
+    for (const i of [0, 1]) p.arm(i, [0, 0.34, i ? 0.08 : -0.08], [-s * 0.12, 0.30, i ? 0.07 : -0.07]);
+  }
+  // the audience, seen from behind
+  const crowd = []; for (let r = 0; r < 4; r++) for (let i = 0; i < 13; i++) { const x = (i - 6) * 0.43 + (r % 2 ? 0.2 : 0) + (rng() - 0.5) * 0.07; if (Math.abs(x) < 2.85 && rng() > 0.06) crowd.push({ x, z: -0.55 + r * 0.45, s: 0.80 + rng() * 0.20, ph: rng() * 6.3, k: rng() }); }
+  const N = crowd.length, white = () => std('#ffffff', { roughness: 0.85 }), col = new T.Color(), o3 = new T.Object3D();
+  const inst = (g, n) => { const m = new T.InstancedMesh(g, white(), n); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; scene.add(m); return m; };
+  const bodies = inst(robe, N), heads = inst(new T.SphereGeometry(0.075, 20, 16), N), hairs = inst(new T.SphereGeometry(0.083, 20, 14).scale(1, 1, 0.95), N), arms = inst(new T.CylinderGeometry(0.022, 0.026, 0.25, 10).translate(0, 0.125, 0), N * 2);
+  const CL = isLight ? ['#b4553f', '#3f6d8f', '#d29a3a', '#4f7a5c', '#7a5277'] : ['#a8503c', '#4a7ba0', '#c08c36', '#4c7a5c', '#7d5a80'], SK = ['#8d5a3c', '#c58e68', '#e0b18c', '#6b4430'], HR = ['#2c211c', '#5b3b26', '#a7773f', '#1d1a1d', '#7d4a2b'];
+  crowd.forEach((c, i) => { const b = CL[rng() * 5 | 0]; bodies.setColorAt(i, col.set(b)); arms.setColorAt(i * 2, col); arms.setColorAt(i * 2 + 1, col); heads.setColorAt(i, col.set(SK[rng() * 4 | 0])); hairs.setColorAt(i, col.set(HR[rng() * 5 | 0])); });
+  const put = (m, i, x, y, z, rx, rz, s, sy = s) => { o3.position.set(x, y, z); o3.rotation.set(rx, 0, rz); o3.scale.set(s, sy, s); o3.updateMatrix(); m.setMatrixAt(i, o3.matrix); };
+  function audience(t, scare, cheer) {
+    crowd.forEach((c, i) => {
+      const near = clamp(1.25 - Math.hypot(c.x, c.z - CZ) / 1.9), duck = scare * near, hop = cheer * 0.05 * Math.abs(Math.sin(t * 6 + c.ph));
+      const x = c.x + Math.sign(c.x || 1) * duck * 0.13, y = -0.14 - duck * 0.13 + hop, rz = 0.04 * Math.sin(t * 0.8 + c.ph) - Math.sign(c.x || 1) * duck * 0.30, hx = x - Math.sin(rz) * 0.49 * c.s, hy = y + Math.cos(rz) * 0.49 * c.s;
+      put(bodies, i, x, y, c.z, 0, rz, c.s); put(heads, i, hx, hy, c.z, 0, 0, c.s); put(hairs, i, hx, hy + 0.012, c.z + 0.012, 0, 0, c.s);
+      const up = Math.max(duck, cheer * smooth(0, 0.5, cheer * 1.5 - c.k * 0.5));
+      for (const s of [-1, 1]) put(arms, i * 2 + (s > 0 ? 1 : 0), x + s * 0.085 * c.s, y + 0.34 * c.s, c.z, 0, -s * (cheer > 0.01 ? 0.35 + 0.25 * Math.sin(t * 9 + c.ph) : -0.12), Math.max(0.001, c.s * up));
+    });
+    for (const m of [bodies, heads, hairs, arms]) m.instanceMatrix.needsUpdate = true;
+  }
+
+  // ── The chandelier: origin at the lower ring ──────────────────────────
+  const swing = new T.Group(), lamp = new T.Group(); swing.position.set(0, BEAM, CZ); scene.add(swing); swing.add(lamp); lamp.rotation.order = 'ZYX';   // spin, then tilt
+  const flame = new T.MeshBasicMaterial({ color: '#ffd88f' }), wax = paint('#f6efdf'), TIERS = [[0.70, 0, 16], [0.46, 0.26, 11], [0.22, 0.48, 6]];
+  const crystal = std(isLight ? '#dcebf5' : '#e8f3ff', { metalness: 0.2, roughness: 0.08, emissive: '#ffdca0', emissiveIntensity: isLight ? 0.10 : 0.28, flatShading: true }), beads = [];
+  add(lathe([[0, -0.20], [0.05, -0.16], [0.09, -0.06], [0.04, 0.04], [0.03, 0.18], [0.07, 0.27], [0.03, 0.36], [0.05, 0.50], [0.02, 0.62], [0.03, 0.72], [0, 0.76]], 32), gold, 0, 0, 0, lamp);
+  for (const [r, y, n] of TIERS) {
+    add(new T.TorusGeometry(r, 0.022, 10, 72).rotateX(Math.PI / 2), gold, 0, y, 0, lamp);
+    for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      add(new T.CylinderGeometry(0.034, 0.016, 0.03, 14), gold, x, y + 0.03, z, lamp); add(new T.CylinderGeometry(0.013, 0.013, 0.085, 10), wax, x, y + 0.085, z, lamp, false);
+      add(new T.SphereGeometry(0.018, 10, 10).scale(1, 1.7, 1), flame, x, y + 0.155, z, lamp, false);
+      if (i % 2 === 0) reach(add(new T.CylinderGeometry(0.008, 0.008, 1, 8), gold, 0, 0, 0, lamp), [0, y - 0.03, 0], [x, y, z]); }
+    for (let i = 0; i < n * 2; i++) { const a = (i + 0.5) / (n * 2) * Math.PI * 2; for (let k = 0; k < 3; k++) beads.push([Math.cos(a) * r, y - 0.05 - k * 0.042, Math.sin(a) * r, 0.019 - k * 0.003]); }
+  }
+  // strings of crystal from ring to ring
+  for (let j = 0; j < 2; j++) { const [r0, y0, n] = TIERS[j], [r1, y1] = TIERS[j + 1]; for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; for (let k = 1; k < 8; k++) { const u = k / 8, r = lerp(r0, r1, u) - 0.05 * Math.sin(u * Math.PI); beads.push([Math.cos(a) * r, lerp(y0, y1, u) - 0.05 * Math.sin(u * Math.PI), Math.sin(a) * r, 0.012]); } } }
+  const bead = new T.InstancedMesh(new T.OctahedronGeometry(1), crystal, beads.length); beads.forEach(([x, y, z, s], i) => { o3.position.set(x, y, z); o3.rotation.set(0, i, 0); o3.scale.set(s, s * 1.4, s); o3.updateMatrix(); bead.setMatrixAt(i, o3.matrix); }); lamp.add(bead);
+  add(new T.TorusGeometry(0.035, 0.009, 8, 24), gold, 0, 0.79, 0, lamp);
+  const glow = new T.PointLight('#ffcf85', P.glow, 6, 1.7); glow.position.y = 0.05; lamp.add(glow);
+
+  // ── Cardboard rigging ─────────────────────────────────────────────────
+  const box = canvasTexture(256, 256, (g, w, h) => { g.fillStyle = '#c59a66'; g.fillRect(0, 0, w, h); for (let x = 0; x < w; x += 8) { g.fillStyle = 'rgba(95,60,25,.13)'; g.fillRect(x, 0, 3, h); } });
+  const label = canvasTexture(256, 256, (g, w, h) => { g.fillStyle = '#c59a66'; g.fillRect(0, 0, w, h); for (let x = 0; x < w; x += 8) { g.fillStyle = 'rgba(95,60,25,.10)'; g.fillRect(x, 0, 3, h); }
+    g.fillStyle = g.strokeStyle = '#8f2f22'; g.font = 'bold 50px Helvetica, Arial, sans-serif'; g.textAlign = 'center'; g.fillText('FRAGILE', w / 2, 172, 226);
+    for (const x of [88, 168]) { g.beginPath(); g.moveTo(x, 22); g.lineTo(x + 32, 66); g.lineTo(x + 13, 66); g.lineTo(x + 13, 116); g.lineTo(x - 13, 116); g.lineTo(x - 13, 66); g.lineTo(x - 32, 66); g.fill(); } });
+  const card = paint('#ffffff', { map: box, roughness: 0.95 }), front = paint('#ffffff', { map: label, roughness: 0.95 }), tape = paint('#e6d3a0', { roughness: 0.35 });
+  const crate = (w, h, d) => [new T.BoxGeometry(w, h, d), [card, card, card, card, front, card]];
+  const weak = new T.Group(); scene.add(weak);
+  const posts = [-1, 1].map(s => { const g = new T.Group(); g.position.set(s * 0.82, LOFT + 0.02, CZ); weak.add(g);
+    add(...crate(0.42, 0.44, 0.40), 0, 0.22, 0, g).rotation.y = s * 0.10; const top = add(...crate(0.35, 0.42, 0.34), s * 0.02, 0.65, 0, g); top.rotation.y = -s * 0.16;
+    add(rbox(0.07, 0.43, 0.42, 0.004), tape, 0.10, 0.225, 0, g).rotation.y = s * 0.10; add(rbox(0.36, 0.06, 0.355, 0.004), tape, s * 0.02, 0.47, 0, g).rotation.z = 0.12 * s; return g; });
+  // a beam made of two tubes, taped in the middle
+  const HL = 0.94, tubes = [-1, 1].map(s => { const g = new T.Group(); g.position.set(s * HL, BEAM - 0.02, CZ); weak.add(g); const c = add(new T.CylinderGeometry(0.06, 0.06, HL + 0.04, 24).rotateZ(Math.PI / 2), card, -s * HL / 2, 0, 0, g); c.position.x = -s * (HL / 2 - 0.02);
+    for (const u of [0.10, 0.80, 0.93]) add(new T.CylinderGeometry(0.0635, 0.0635, 0.075, 24).rotateZ(Math.PI / 2 + (u - 0.5) * 0.1), tape, -s * HL * u, 0, 0, g); return g; });
+  const strips = [0, 1, 2].map(i => { const m = add(rbox(0.045, 0.16, 0.006, 0.002), tape, 0, 0, 0, weak); m.userData.a = i; return m; });
+  const reelT = new T.Group(); reelT.position.set(1.62, LOFT + 0.22, CZ + 0.12); weak.add(reelT);                 // a roll of parcel tape for a winch
+  add(new T.TorusGeometry(0.135, 0.055, 14, 40), tape, 0, 0, 0, reelT); add(rbox(0.30, 0.03, 0.05, 0.004), paint('#8a5d3a'), 0, 0, 0, reelT); add(...crate(0.30, 0.10, 0.34), 1.62, LOFT + 0.07, CZ, weak);
+  const twine = paint('#e9d6a8', { roughness: 0.9 });
+
+  // ── Proper rigging ────────────────────────────────────────────────────
+  const strong = new T.Group(); strong.position.y = LOFT + 0.02; scene.add(strong);
+  const rod = (a, b, r, m = iron, p = strong) => { const c = add(new T.CylinderGeometry(r, r, 1, 14), m, 0, 0, 0, p); reach(c, a, b); return c; }, BH = BEAM - LOFT - 0.02, yellow = paint('#f0b92e', { roughness: 0.45 });
+  for (const s of [-1, 1]) for (const dz of [-1, 1]) { rod([s * 1.02, 0, CZ + dz * 0.30], [s * 0.82, BH, CZ + dz * 0.07], 0.030); add(rbox(0.17, 0.035, 0.15, 0.008), yellow, s * 1.02, 0.018, CZ + dz * 0.30, strong); }
+  for (const s of [-1, 1]) rod([s * 0.93, BH * 0.45, CZ - 0.20], [s * 0.93, BH * 0.45, CZ + 0.20], 0.018);
+  for (const y of [0, 0.22]) for (const dz of [-0.08, 0.08]) rod([-1.0, BH + y, CZ + dz], [1.0, BH + y, CZ + dz], 0.024);
+  for (let i = 0; i < 8; i++) for (const dz of [-0.08, 0.08]) rod([-1 + i * 0.25, BH + (i % 2 ? 0.22 : 0), CZ + dz], [-0.75 + i * 0.25, BH + (i % 2 ? 0 : 0.22), CZ + dz], 0.012);
+  const drumB = new T.Group(); drumB.position.set(1.62, 0.26, CZ + 0.05); strong.add(drumB);
+  const drum = new T.Group(); drumB.add(drum); add(new T.CylinderGeometry(0.13, 0.13, 0.26, 32).rotateX(Math.PI / 2), paint('#a9835a'), 0, 0, 0, drum);
+  for (const z of [-0.14, 0.14]) add(new T.CylinderGeometry(0.20, 0.20, 0.025, 36).rotateX(Math.PI / 2), yellow, 0, 0, z, drum);
+  add(rbox(0.05, 0.28, 0.03, 0.01), iron, 0, 0.10, 0.19, drum); add(new T.CylinderGeometry(0.02, 0.02, 0.12, 12).rotateX(Math.PI / 2), paint('#b4553f'), 0, 0.22, 0.25, drum);
+  for (const s of [-1, 1]) rod([s * 0.20, -0.25, 0], [0, 0, 0], 0.024, iron, drumB);
+  const cableM = std(isLight ? '#3d434c' : '#c3cad6', { metalness: 0.7, roughness: 0.35 });
+  const pulley = add(new T.CylinderGeometry(0.07, 0.07, 0.09, 28).rotateX(Math.PI / 2), yellow, 0, BH, CZ, strong);
+
+  // the rope (string or steel): from the reel, over the beam, down to the lamp; and two safety lines
+  const run = add(new T.CylinderGeometry(1, 1, 1, 10), twine), drop = add(new T.CylinderGeometry(1, 1, 1, 10), twine, 0, 0, 0, swing);
+  const safety = [-1, 1].map(() => add(new T.CylinderGeometry(0.007, 0.007, 1, 8), cableM, 0, 0, 0, swing));
+
+  // ── Light ─────────────────────────────────────────────────────────────
+  const hemi = new T.HemisphereLight(isLight ? '#fff6e6' : '#7f9fd0', isLight ? '#a08c66' : '#3a332a', P.hemi); scene.add(hemi);
+  const key = keyLight(scene, P.keyC, P.key, [-2.5, 5.0, 8], 5);
+  const spots = [-1.6, 1.6].map(x => { const s = new T.SpotLight('#ffe2b4', P.spot, 14, 0.24, 0.8, 2); s.position.set(x, 2.3, 4.6); s.target.position.set(0, 0.85, BACK); scene.add(s, s.target); return s; });
+  const bulb = new T.PointLight('#ffd08a', P.loftB, 5, 1.6); bulb.position.set(-0.2, ROOF - 0.35, 1.5); scene.add(bulb);
+  const FL = new T.Color('#ffd58a');
+
+  return T0 => {
+    const t = T0 % LOOP, swap = smooth(12.6, 13.6, t), good = t > 13.1;             // which rigging is up
+    const dim = smooth(11.8, 12.6, t) * (1 - smooth(13.8, 14.8, t));
+    // the cardboard gives way in three goes
+    const g1 = smooth(TRIP, TRIP + 0.25, t), g2 = smooth(TRIP + 0.75, TRIP + 0.95, t), fall = clamp((t - TRIP - 1.55) / 0.55), g3 = fall * fall;
+    const after = t - TRIP - 2.1, bounce = after > 0 && !good ? Math.exp(-after * 2.4) * Math.sin(after * 11) : 0;
+    const bad = good ? 0 : 1, sag = bad * (0.10 * g1 + 0.13 * g2 + 0.27 * g3 - 0.03 * bounce);
+    const hit = bad * (g1 * 0.35 + g2 * 0.25 + g3 * 0.4), restore = smooth(13.6, 14.8, t);
+    // height of the lamp
+    let y;
+    if (!good) y = HOME - sag * 0.9 - (HOME - 0.45 - CRASH) * g3 - 0.10 * g2 * (1 - g3) - 0.06 * bounce;
+    else { const d = smooth(CUE, CUE + 1.7, t) * (1 - smooth(22.6, 25.6, t)); y = lerp(lerp(CRASH, HOME, restore), SAFE, d); }
+    if (!good) y = Math.max(y, CRASH - 0.03);
+    const top = BEAM - sag, len = top - y - 0.79, sway = bad * hit * (0.10 * Math.exp(-Math.max(0, after) * 0.35)) * Math.sin((t - TRIP) * 4.2) + 0.006 * Math.sin(T0 * 1.1);
+    swing.position.y = top; swing.rotation.z = sway; lamp.position.y = -(top - y); lamp.rotation.y = T0 * 0.10;
+    lamp.rotation.z = (bad ? hit * 0.20 : 0.20 * (1 - restore));
+    lamp.position.x = 0.79 * Math.sin(lamp.rotation.z); lamp.position.y += 0.79 * (1 - Math.cos(lamp.rotation.z));   // tilt about the top ring, where the rope is tied
+    const rr = good ? 0.013 : 0.009; drop.material = run.material = good ? cableM : twine;
+    drop.scale.set(rr, len, rr); drop.position.y = -len / 2;
+    const x1 = good ? 1.58 : 1.60, y1 = LOFT + (good ? 0.41 : 0.40); reach(run, [0, top + (good ? 0.07 : 0.05), CZ], [x1, y1, CZ + 0.05]); run.scale.x = run.scale.z = rr;
+    safety.forEach((m, i) => { m.visible = good && swap > 0.95; reach(m, [(i ? 1 : -1) * 0.13, 0, 0], [(i ? 1 : -1) * 0.16, -len - 0.24, 0]); });
+    // cardboard: folds in the middle, boxes lean in
+    weak.visible = t < 13.1; strong.visible = !weak.visible; strong.scale.y = lerp(0.4, 1, smooth(13.1, 13.7, t));
+    tubes.forEach((g, i) => { const s = i ? 1 : -1; g.rotation.z = s * Math.asin(clamp(sag / HL, 0, 0.9)); });
+    posts.forEach((g, i) => { const s = i ? 1 : -1; g.rotation.z = s * (0.10 + (i ? 0 : 0.10)) * hit; g.scale.y = 1 - 0.07 * hit; });
+    strips.forEach((m, i) => { const f = smooth(0.2, 1, hit); m.position.set((i - 1) * 0.10, top - 0.03 - f * 0.05, CZ + 0.068); m.rotation.z = (i - 1) * (0.3 + f * 0.8); m.rotation.x = -f * 0.6; });
+    reelT.rotation.z = -y * 9; drum.rotation.z = (HOME - y) * 6; pulley.rotation.z = (HOME - y) * 10;
+    // light
+    const mood = 1 - 0.72 * dim, flick = 1 - 0.55 * bad * hit * (0.5 + 0.5 * Math.sin(T0 * 31) * Math.sin(T0 * 17)) * Math.exp(-Math.max(0, after) * 0.6);
+    hemi.intensity = P.hemi * mood; key.intensity = P.key * mood; bulb.intensity = P.loftB * mood; scene.environmentIntensity = P.env * mood; spots.forEach(s => { s.intensity = P.spot * mood; });
+    glow.intensity = P.glow * flick * mood; flame.color.copy(FL).multiplyScalar(P.flame * flick * lerp(1, 0.6, dim));
+    // the stagehand: in, trip, horror; then in again, trip, shrug, wind the winch
+    const walk = (a, b, u0, u1) => ({ x: lerp(a, b, clamp((t - u0) / (u1 - u0))), on: t > u0 && t < u1 });
+    let w = t < 11.6 ? walk(-3.0, -1.28, 4.6, TRIP - 0.1) : t < 13.1 ? walk(-1.28, -3.0, 11.6, 13.1) : t < 17.3 ? walk(-3.0, -1.32, 14.3, TRIP2 - 0.1) : t < 25.8 ? walk(-1.32, 2.12, 17.3, CUE - 0.15) : walk(2.12, 3.0, 25.8, 27);
+    const e = t - (good ? TRIP2 : TRIP), trip = e > -0.1 && e < 0.9 ? Math.sin(clamp((e + 0.1) / 1.0) * Math.PI) : 0, panic = bad * smooth(TRIP + 0.7, TRIP + 1.3, t) * (1 - smooth(11.2, 11.7, t));
+    hand.g.visible = Math.abs(w.x) < 2.98; hand.g.position.x = w.x + trip * 0.13; hand.g.position.y = hand.y + (w.on ? 0.03 * Math.abs(Math.sin(T0 * 9)) : 0);
+    hand.g.position.z = lerp(0.62, 0.52, smooth(18, 19, t)); hand.g.rotation.z = -trip * 0.38 + (w.on ? 0.03 * Math.sin(T0 * 9) : 0) + panic * 0.04 * Math.sin(T0 * 13);
+    hat.visible = good;
+    const crank = good ? smooth(CUE - 0.2, CUE, t) * (1 - smooth(25.6, 25.8, t)) : 0, st = w.on ? Math.sin(T0 * 9) * 0.07 : 0, ca = drum.rotation.z + Math.PI / 2;
+    const cx = (1.62 + Math.cos(ca) * 0.22 - hand.g.position.x) / hand.s, cy = (LOFT + 0.28 + Math.sin(ca) * 0.22 - hand.g.position.y) / hand.s;
+    for (const i of [0, 1]) { const s = i ? 1 : -1; let hx = s * 0.13 + st * s, hy = 0.17, hz = 0.07;
+      hx = lerp(hx, 0.24 + s * 0.05, trip); hy = lerp(hy, 0.40 + s * 0.05, trip); hx = lerp(hx, s * 0.085, panic); hy = lerp(hy, 0.53, panic); hz = lerp(hz, 0.05, panic);
+      hx = lerp(hx, cx, crank); hy = lerp(hy, cy + s * 0.02, crank); hand.arm(i, [s * 0.06, 0.36, 0], [hx, hy, hz]); }
+    // the players and the audience
+    const scare = bad * smooth(TRIP + 1.4, TRIP + 2.0, t) * (1 - smooth(11.6, 12.8, t)), cheer = smooth(CUE + 1.3, CUE + 2.0, t) * (1 - smooth(23.0, 24.2, t));
+    cast.forEach((c, i) => { const wv = Math.sin(T0 * 2.4 + i * 2); c.g.position.x = c.x * (1 + 0.35 * scare); c.g.position.y = c.y + 0.03 * Math.abs(Math.sin(T0 * 2.4 + i)) * (1 - scare); c.g.rotation.z = 0.06 * wv * (1 - scare);
+      for (const k of [0, 1]) { const s = k ? 1 : -1; c.arm(k, [s * 0.06, 0.36, 0], [s * lerp(0.22, 0.10, scare), lerp(0.40 + s * 0.09 * wv + cheer * 0.14, 0.55, scare), 0.07]); } });
+    audience(T0, scare, cheer);
+    // the view: the hall, then all of it, then the hall again
+    const wide = smooth(2.6, 5.4, t) * (1 - smooth(25.4, 27.6, t)), a = T0 * 2 * Math.PI / LOOP, dist = lerp(6.0, 9.75, wide), cy0 = lerp(1.30, 2.13, wide);
+    camera.position.set(0.28 * Math.sin(a), cy0 + 0.22, dist); camera.lookAt(0, cy0, 0);
+    if (dofPass) dofPass.uniforms.focus.value = dist;
+  };
+});
+</script>
+</body>
+</html>

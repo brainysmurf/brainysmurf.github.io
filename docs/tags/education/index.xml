@@ -6,8 +6,15 @@
     <description>Recent content in Education on Adam Morris</description>
     <generator>Hugo</generator>
     <language>en-us</language>
-    <lastBuildDate>Sun, 27 Sep 2026 00:00:00 +0000</lastBuildDate>
+    <lastBuildDate>Tue, 29 Dec 2026 00:00:00 +0000</lastBuildDate>
     <atom:link href="https://mistermorris.com/tags/education/index.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>The Case of the Cardboard Rigging</title>
+      <link>https://mistermorris.com/posts/assembly-theatre-infrastructure/</link>
+      <pubDate>Tue, 29 Dec 2026 00:00:00 +0000</pubDate>
+      <guid>https://mistermorris.com/posts/assembly-theatre-infrastructure/</guid>
+      <description>&lt;p&gt;Which kind of international school do you work in? One that sees generative AI as another solution, or one that sees it as infrastructure?&lt;/p&gt;&#xA;&lt;p&gt;If it&amp;rsquo;s a solution, then AI is another service that boils down to being a transactional handoff between the school and the supplier, and then AI is more of a procurement problem than an academic one. If it&amp;rsquo;s infrastructure, it sits underneath everything the school does, and it challenges our assumptions about how we teach, what we assess and what we count as evidence of learning.&lt;/p&gt;</description>
+    </item>
     <item>
       <title>Do I Know What I Built?</title>
       <link>https://mistermorris.com/posts/the-amnesia-of-agentic-coding/</link>
